@@ -9,6 +9,7 @@ import {
   AlertTriangle,
   XCircle,
   Repeat,
+  FileText,
 } from 'lucide-react';
 import {
   PayerGroup,
@@ -37,6 +38,7 @@ interface PayerTableProps {
   revealedIbans: Set<string>;
   onToggleRevealIban: (payerId: string) => void;
   payerDeltas?: Map<string, PayerDelta> | null;
+  onOpenInvoice?: (payerId: string) => void;
 }
 
 export function PayerTable({
@@ -54,6 +56,7 @@ export function PayerTable({
   revealedIbans,
   onToggleRevealIban,
   payerDeltas,
+  onOpenInvoice,
 }: PayerTableProps): React.JSX.Element {
   const allFilteredSelected =
     filteredPayerGroups.length > 0 &&
@@ -169,7 +172,7 @@ export function PayerTable({
                       )}
                       {group.isInvoice && (
                         <span className="text-xs bg-amber-100 text-amber-900 border border-amber-300 px-2.5 py-0.5 rounded-full font-semibold">
-                          Per Rechnung
+                          Per Rechnung {group.invoiceFee ? `(+${group.invoiceFee.toFixed(2).replace('.', ',')} € Gebühr)` : ''}
                         </span>
                       )}
                       {group.isStandingOrder && (
@@ -219,7 +222,8 @@ export function PayerTable({
                           Zahlungsweg: Dauerauftrag (Selbstzahler, kein SEPA-Lastschrifteinzug)
                         </span>
                       ) : group.isInvoice ? (
-                        <span className="font-sans text-amber-800 font-semibold bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                        <span className="font-sans text-amber-800 font-semibold bg-amber-50 px-2 py-0.5 rounded border border-amber-200 flex items-center gap-1.5">
+                          <FileText className="w-3.5 h-3.5 text-amber-600" />
                           Zahlungsweg: Per Rechnung (Selbstzahler, kein SEPA-Lastschrifteinzug)
                         </span>
                       ) : (
@@ -311,6 +315,18 @@ export function PayerTable({
                     </div>
                   </div>
 
+                  {group.isInvoice && onOpenInvoice && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenInvoice(group.payerId)}
+                      className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-2xs shrink-0"
+                      title="Rechnung für diesen Selbstzahler öffnen & drucken"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-amber-700" />
+                      <span>Rechnung</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => onToggleExpand(group.payerId)}
@@ -400,6 +416,32 @@ export function PayerTable({
                             </tr>
                           );
                         })}
+
+                        {group.invoiceFee && group.invoiceFee > 0 && (
+                          <tr className="bg-amber-50/70 hover:bg-amber-50 transition-colors border-t border-amber-200">
+                            <td className="py-2.5 font-mono text-stone-400">—</td>
+                            <td className="py-2.5 font-semibold text-amber-950">
+                              {group.payerName}
+                              <span className="ml-2 text-[10px] bg-amber-600 text-white px-1.5 py-0.5 rounded font-medium">
+                                Gebühr
+                              </span>
+                            </td>
+                            <td className="py-2.5">
+                              <span className="inline-block px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-100 text-amber-900 border border-amber-300">
+                                Rechnungsgebühr
+                              </span>
+                            </td>
+                            <td className="py-2.5 text-stone-500 font-medium">—</td>
+                            <td className="py-2.5 text-amber-900 font-medium">
+                              Rechnungsgebühr (§ 1 Abs. 4 Beitragsordnung)
+                            </td>
+                            <td className="py-2.5 font-bold text-[#261420] text-right font-mono whitespace-nowrap">
+                              <span className="min-w-[65px] text-right text-amber-900 font-bold">
+                                +{group.invoiceFee.toFixed(2).replace('.', ',')}&nbsp;€
+                              </span>
+                            </td>
+                          </tr>
+                        )}
                       </tbody>
                     </table>
                   </div>

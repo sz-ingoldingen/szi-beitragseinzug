@@ -13,4 +13,9 @@ export const SAMPLE_CSV = `Mitgliedsnummer;Reihenfolge;Eintrittsjahr (Import);Ak
 10504;504;1990;0;0;0;active;Albrecht;Anton;Ehrenweg 5;88456 Ingoldingen;01.01.1950;07355-000005;;anton.albrecht@example.com;;1990-01-01;;Ehrenvorstand;;;Albrecht, Anton;DE66100000000000000004;TESTDEDDXXX;MANDAT-SZI-006;01.01.1990;0;0;0;0;0;;;;;0;0;0;0;0;;;;
 10505;505;1985;0;0;0;passive;Maier;Josef;Ehrenweg 6;88456 Ingoldingen;01.01.1945;07355-000006;;josef.maier@example.com;;1985-01-01;;;Ehrenmitglied;;Maier, Josef;DE39100000000000000005;TESTDEDDXXX;MANDAT-SZI-007;01.01.1985;0;0;0;0;0;;;;;0;0;0;0;0;;;;
 10506;506;1980;0;0;0;deceased;Gedächtnis;Konrad;Friedhofstraße 1;88456 Ingoldingen;15.05.1930;;;;;1980-01-01;;;;;Gedächtnis, Konrad;;;;;0;0;0;0;0;;;;;0;0;0;0;0;;Verstorben 2024;;
+10601;601;2021;0;0;0;active;Sommer;Julia;Blütenweg 7;88456 Ingoldingen;15.06.1995;;+49 151 00000010;julia.sommer@example.com;;2021-04-01;;;;;Sommer, Julia;Per Rechnung;;;;0;0;0;0;0;Alt;g1_12;;;0;0;0;0;0;;Selbstzahler per Rechnung;;
+10701;701;2012;0;0;0;active;Winter;Thomas;Bergstraße 14;88456 Ingoldingen;10.03.1975;07355-000010;+49 151 00000011;thomas.winter@example.com;;2012-05-01;;;;;Winter, Thomas;Per Rechnung;;;;0;0;10702;0;0;Tenor;g1_15;;;0;0;0;0;0;;Rechnungszahler Familie;;
+10702;702;2014;0;0;0;active;Winter;Sabine;Bergstraße 14;88456 Ingoldingen;22.08.1978;07355-000010;+49 151 00000012;sabine.winter@example.com;;2014-06-01;;;;;Winter, Thomas;;;;;0;0;10701;0;0;Alt;g1_12;;;0;0;0;0;0;;;;
+10703;703;2020;0;0;0;child;Winter;Lukas;Bergstraße 14;88456 Ingoldingen;05.05.2014;07355-000010;;lukas.winter@example.com;;2020-01-01;;;;;Winter, Thomas;;;;;10701;10702;0;0;0;Schlagwerk;g1_14;;;0;0;0;0;0;;;;
+10704;704;2018;0;0;0;active;Winter;Felix;Bergstraße 14;88456 Ingoldingen;12.12.2005;07355-000010;+49 151 00000013;felix.winter@example.com;;2018-09-01;;;;;Winter, Thomas;;;;;10701;10702;0;0;0;Bariton;g1_13;;;0;0;0;0;0;;;;
 `;

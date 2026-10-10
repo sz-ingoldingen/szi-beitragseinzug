@@ -32,6 +32,10 @@ export interface Member {
   danceGroup: string;
   comment: string;
   resignedDate?: string;
+  street?: string;
+  zipCity?: string;
+  email?: string;
+  phone?: string;
   raw: string[];
 }
 
@@ -53,6 +57,11 @@ export interface PayerGroup {
   isFamily: boolean;
   isInvoice?: boolean;
   isStandingOrder?: boolean;
+  invoiceFee?: number;
+  street?: string;
+  zipCity?: string;
+  email?: string;
+  phone?: string;
   errors: string[];
   warnings: string[];
   isValid: boolean;
@@ -599,6 +608,23 @@ export function parseMembersCSV(csvText: string, referenceDate: Date = getDefaul
       getCol(r, 'Austritt') ||
       (r[5] !== undefined ? r[5].trim() : '');
 
+    const street =
+      getCol(r, 'Straße & Nr', 9) ||
+      getCol(r, 'Strasse & Nr') ||
+      getCol(r, 'Straße') ||
+      getCol(r, 'Strasse');
+    const zipCity =
+      getCol(r, 'PLZ & Ort', 10) ||
+      getCol(r, 'PLZ Ort') ||
+      getCol(r, 'Ort');
+    const email =
+      getCol(r, 'Email', 14) ||
+      getCol(r, 'E-Mail') ||
+      getCol(r, 'Email (offiziell)');
+    const phone =
+      getCol(r, 'Telefonnummer', 12) ||
+      getCol(r, 'Handynummer', 13);
+
     return {
       rowIndex: rowIndex + 2,
       id: memberId,
@@ -625,6 +651,10 @@ export function parseMembersCSV(csvText: string, referenceDate: Date = getDefaul
       danceGroup,
       comment,
       resignedDate,
+      street,
+      zipCity,
+      email,
+      phone,
       raw: r,
     };
   });
@@ -952,9 +982,9 @@ export function processContributions(
     // und benötigen weder IBAN noch SEPA-Mandat. Fehlende IBANs sind hier kein Fehler/Warnung.
     if (totalAmount > 0) {
       if (isInvoice) {
-        warnings.push('Zahlungsart: Per Rechnung (Selbstzahler, kein SEPA-Einzug).');
+        // Rechnungszahler: Selbstzahler, kein SEPA-Einzug erforderlich (kein Fehler/Warnung)
       } else if (isStandingOrder) {
-        warnings.push('Zahlungsart: Dauerauftrag (Selbstzahler, kein SEPA-Einzug).');
+        // Dauerauftragszahler: Selbstzahler, kein SEPA-Einzug erforderlich (kein Fehler/Warnung)
       } else {
         if (!payer.iban) {
           errors.push('IBAN fehlt beim Zahler.');
@@ -1020,6 +1050,14 @@ export function processContributions(
       }
     });
 
+    const payerStreet = payer.street || groupMembers.find(m => m.street)?.street || '';
+    const payerZipCity = payer.zipCity || groupMembers.find(m => m.zipCity)?.zipCity || '';
+    const payerEmail = payer.email || groupMembers.find(m => m.email)?.email || '';
+    const payerPhone = payer.phone || groupMembers.find(m => m.phone)?.phone || '';
+
+    const invoiceExtraCharge = currentRules.rates?.specialFees?.invoiceExtraCharge ?? 5.0;
+    const invoiceFee = isInvoice && totalAmount > 0 ? invoiceExtraCharge : 0;
+
     results.push({
       payerId: payer.id,
       payerName: payer.accountHolder || payer.fullName,
@@ -1027,7 +1065,12 @@ export function processContributions(
       bic: payer.bic,
       mandate: payer.sepaMandate,
       signatureDate: payer.signatureDate,
-      totalAmount,
+      street: payerStreet,
+      zipCity: payerZipCity,
+      email: payerEmail,
+      phone: payerPhone,
+      totalAmount: totalAmount + invoiceFee,
+      invoiceFee,
       memberCount: groupMembers.length,
       members: memberDetails,
       isFamily,

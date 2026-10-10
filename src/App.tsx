@@ -45,6 +45,7 @@ import {
   RuleManager,
   RuleEditorModal,
   GitHubPublishModal,
+  InvoiceModal,
 } from './components/index.ts';
 
 export default function App(): React.JSX.Element {
@@ -84,6 +85,8 @@ export default function App(): React.JSX.Element {
   });
   const [isEditorOpen, setIsEditorOpen] = useState<boolean>(false);
   const [isGitHubPublishOpen, setIsGitHubPublishOpen] = useState<boolean>(false);
+  const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState<boolean>(false);
+  const [selectedInvoicePayerId, setSelectedInvoicePayerId] = useState<string | null>(null);
 
   // Lade beim Start den offiziellen Regelwerks-Katalog vom Server / GitHub
   useEffect(() => {
@@ -428,6 +431,20 @@ export default function App(): React.JSX.Element {
     document.body.removeChild(link);
   };
 
+  const invoicePayers = useMemo(() => {
+    return payerGroupsState.filter(g => g.isInvoice);
+  }, [payerGroupsState]);
+
+  const handleOpenInvoices = (payerId?: string) => {
+    setSelectedInvoicePayerId(payerId || null);
+    setIsInvoiceModalOpen(true);
+  };
+
+  const handleCloseInvoices = () => {
+    setIsInvoiceModalOpen(false);
+    setSelectedInvoicePayerId(null);
+  };
+
   return (
     <div className="min-h-screen bg-[#FAF9FB] text-[#261420] pb-24">
       {/* Header mit authentischen Vereinsfarben */}
@@ -544,12 +561,15 @@ export default function App(): React.JSX.Element {
               revealedIbans={revealedIbans}
               onToggleRevealIban={handleToggleRevealIban}
               payerDeltas={comparison ? comparison.payerDeltas : null}
+              onOpenInvoice={handleOpenInvoices}
             />
 
             {/* Bottom Export Bar mit Vergleichs-Option */}
             <ExportBar
               selectedDebitsCount={stats.selectedDebitsCount}
               totalEuro={stats.totalEuro}
+              invoicePayersCount={invoicePayers.length}
+              onOpenInvoices={() => handleOpenInvoices()}
               onDownloadAudit={handleDownloadAudit}
               onDownloadSepa={handleDownloadSepa}
               hasComparison={Boolean(comparison)}
@@ -587,6 +607,14 @@ export default function App(): React.JSX.Element {
         isOpen={isGitHubPublishOpen}
         onClose={() => setIsGitHubPublishOpen(false)}
         ruleSet={activeRuleSet}
+      />
+
+      {/* Rechnungs-Manager Dialog für Rechnungszahler */}
+      <InvoiceModal
+        isOpen={isInvoiceModalOpen}
+        onClose={handleCloseInvoices}
+        invoicePayers={invoicePayers}
+        initialPayerId={selectedInvoicePayerId}
       />
     </div>
   );

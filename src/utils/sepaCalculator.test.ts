@@ -93,7 +93,24 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
 
     it('verarbeitet alle Zahler ohne nicht zugeordnete Mitglieder', () => {
       expect(result.unassignedMembers.length).toBe(0);
-      expect(result.payerGroups.length).toBe(7);
+      expect(result.payerGroups.length).toBe(9);
+
+      // Rechnungszahler-Familie Winter
+      const gWinter = result.payerGroups.find(g => g.payerId === '10701');
+      expect(gWinter).toBeDefined();
+      expect(gWinter?.isInvoice).toBe(true);
+      expect(gWinter?.isFamily).toBe(true);
+      expect(gWinter?.totalAmount).toBe(45.0);
+      expect(gWinter?.invoiceFee).toBe(5.0);
+      expect(gWinter?.memberCount).toBe(4);
+
+      // Einzel-Rechnungszahlerin Julia Sommer
+      const gSommer = result.payerGroups.find(g => g.payerId === '10601');
+      expect(gSommer).toBeDefined();
+      expect(gSommer?.isInvoice).toBe(true);
+      expect(gSommer?.isFamily).toBe(false);
+      expect(gSommer?.totalAmount).toBe(30.0);
+      expect(gSommer?.invoiceFee).toBe(5.0);
     });
 
     it('Gruppe 1 (Mustermann): Schriftführerin zahlt als normales Vorstandsmitglied (10 €)', () => {
@@ -108,6 +125,12 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
       const partner = g1?.members.find(m => m.id === '10402');
       expect(partner?.fee).toBe(10.0);
       expect(partner?.reason).toBe('Aktiver Lebenspartner (+10 €)');
+
+      expect(max?.street).toBe('Musterstraße 1');
+      expect(max?.zipCity).toBe('88456 Ingoldingen');
+      expect(max?.email).toBe('max.mustermann@example.com');
+      expect(g1?.street).toBe('Musterstraße 1');
+      expect(g1?.zipCity).toBe('88456 Ingoldingen');
 
       const schriftfuehrerin = g1?.members.find(m => m.id === '10399');
       // Kind1 ist 24 J., aktiv, Schriftführerin -> kein Ehrenamt, daher 1. aktives Kind unter 25 (+10 €)
@@ -1184,18 +1207,20 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
 
     it('StatusFilter "all": liefert alle Zahlergruppen zurück', () => {
       const filtered = payerGroups.filter(g => matchesStatusFilter(g, 'all'));
-      expect(filtered.length).toBe(7);
+      expect(filtered.length).toBe(9);
     });
 
-    it('StatusFilter "active": liefert Gruppen mit aktiven Mitgliedern (5 Zahler)', () => {
+    it('StatusFilter "active": liefert Gruppen mit aktiven Mitgliedern (7 Zahler)', () => {
       const filtered = payerGroups.filter(g => matchesStatusFilter(g, 'active'));
-      expect(filtered.length).toBe(5);
+      expect(filtered.length).toBe(7);
       const payerIds = filtered.map(g => g.payerId);
       expect(payerIds).toContain('10401'); // Mustermann (Familie mit Aktiven)
       expect(payerIds).toContain('10195'); // Mustername (Familie mit aktiver Frau)
       expect(payerIds).toContain('10501'); // Hans Huber (Aktiv)
       expect(payerIds).toContain('10503'); // Markus Weber (Aktiv, 1. Vorstand)
       expect(payerIds).toContain('10504'); // Anton Albrecht (Aktiv, Ehrenvorstand)
+      expect(payerIds).toContain('10601'); // Julia Sommer (Rechnungszahler, aktiv)
+      expect(payerIds).toContain('10701'); // Familie Winter (Rechnungszahler, aktiv)
       expect(payerIds).not.toContain('10502'); // Peter Schmidt (Reiner Passiver)
       expect(payerIds).not.toContain('10505'); // Josef Maier (Reiner Passiver)
     });
@@ -1217,26 +1242,52 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
       expect(payerIds).not.toContain('10503'); // Markus Weber (1. Vorstand ist regulär, nicht ehrenamtlich befreit)
     });
 
-    it('StatusFilter "family": liefert Familienzahler (2 Gruppen)', () => {
+    it('StatusFilter "family": liefert Familienzahler (3 Gruppen)', () => {
       const filtered = payerGroups.filter(g => matchesStatusFilter(g, 'family'));
-      expect(filtered.length).toBe(2);
+      expect(filtered.length).toBe(3);
       const payerIds = filtered.map(g => g.payerId);
       expect(payerIds).toContain('10401'); // Mustermann Max
       expect(payerIds).toContain('10195'); // Mustername Mann
+      expect(payerIds).toContain('10701'); // Thomas Winter (Rechnungszahler Familie)
       expect(payerIds).not.toContain('10501'); // Hans Huber (Einzelzahler)
     });
 
-    it('StatusFilter "single": liefert Einzelzahler (5 Gruppen)', () => {
+    it('StatusFilter "single": liefert Einzelzahler (6 Gruppen)', () => {
       const filtered = payerGroups.filter(g => matchesStatusFilter(g, 'single'));
-      expect(filtered.length).toBe(5);
+      expect(filtered.length).toBe(6);
       const payerIds = filtered.map(g => g.payerId);
       expect(payerIds).toContain('10501');
       expect(payerIds).toContain('10502');
       expect(payerIds).toContain('10503');
       expect(payerIds).toContain('10504');
       expect(payerIds).toContain('10505');
+      expect(payerIds).toContain('10601'); // Julia Sommer
       expect(payerIds).not.toContain('10401');
       expect(payerIds).not.toContain('10195');
+      expect(payerIds).not.toContain('10701');
+    });
+
+    it('StatusFilter "invoice": liefert die Rechnungszahler (2 Gruppen)', () => {
+      const filtered = payerGroups.filter(g => matchesStatusFilter(g, 'invoice'));
+      expect(filtered.length).toBe(2);
+      const payerIds = filtered.map(g => g.payerId);
+      expect(payerIds).toContain('10601'); // Julia Sommer
+      expect(payerIds).toContain('10701'); // Familie Winter
+
+      const familyWinter = filtered.find(g => g.payerId === '10701');
+      expect(familyWinter?.isFamily).toBe(true);
+      expect(familyWinter?.totalAmount).toBe(45.0);
+      expect(familyWinter?.invoiceFee).toBe(5.0);
+      expect(familyWinter?.memberCount).toBe(4);
+      expect(familyWinter?.street).toBe('Bergstraße 14');
+      expect(familyWinter?.zipCity).toBe('88456 Ingoldingen');
+
+      const singleSommer = filtered.find(g => g.payerId === '10601');
+      expect(singleSommer?.isFamily).toBe(false);
+      expect(singleSommer?.totalAmount).toBe(30.0);
+      expect(singleSommer?.invoiceFee).toBe(5.0);
+      expect(singleSommer?.street).toBe('Blütenweg 7');
+      expect(singleSommer?.zipCity).toBe('88456 Ingoldingen');
     });
 
     it('StatusFilter "free": liefert beitragsfreie Lastschriften (0,00 €) zurück', () => {
@@ -1250,10 +1301,10 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
 
     it('ValidityFilter: prüft Gültigkeit und Warnungen korrekt', () => {
       const valid = payerGroups.filter(g => matchesValidityFilter(g, 'valid'));
-      expect(valid.length).toBe(7); // Alle im Sample sind valid (keine IBAN-/Mandatsfehler)
+      expect(valid.length).toBe(9); // Alle im Sample sind valid (keine IBAN-/Mandatsfehler)
 
       const issues = payerGroups.filter(g => matchesValidityFilter(g, 'issues'));
-      expect(issues.length).toBe(0); // Keine künstlichen Partner-Warnungen mehr; reguläre Familien sind fehlerfrei
+      expect(issues.length).toBe(0); // Keine Fehler oder Warnungen im Beispielsatz (Rechnungszahler sind regulär gültig)
     });
 
     it('matchesSearchQuery: findet Zahler nach Name, IBAN und Gruppenmitgliedern', () => {
@@ -1812,8 +1863,9 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
       expect(group.isValid).toBe(true);
       expect(group.errors.length).toBe(0); // Kein IBAN- oder Mandatsfehler!
       expect(group.selectedForExport).toBe(false); // Nicht für SEPA ausgewählt
-      expect(group.totalAmount).toBe(25.0); // Beitrag wird trotzdem berechnet
-      expect(group.warnings.some(w => w.includes('Zahlungsart: Per Rechnung'))).toBe(true);
+      expect(group.totalAmount).toBe(30.0); // Beitrag wird trotzdem berechnet (25 € Aktiv + 5 € Rechnungsgebühr)
+      expect(group.invoiceFee).toBe(5.0);
+      expect(group.warnings.length).toBe(0); // Keine fälschliche Warnung für reguläre Rechnungszahler
 
       // In SEPA-CSV darf der Rechnungszahler NICHT exportiert werden
       const sepaCsv = generateSepaCsv(result.payerGroups);
@@ -1822,6 +1874,31 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
       // StatusFilter "invoice" findet die Gruppe
       expect(matchesStatusFilter(group, 'invoice')).toBe(true);
       expect(matchesStatusFilter(group, 'active')).toBe(true);
+    });
+
+    it('übergibt Adressdaten des Rechnungszahlers an die PayerGroup für Rechnungsdokumente', () => {
+      const invoiceMember = createMember({
+        id: '3002',
+        firstName: 'Anna',
+        lastName: 'Rechnung',
+        fullName: 'Anna Rechnung',
+        accountHolder: 'Anna Rechnung',
+        iban: 'Per Rechnung',
+        status: 'passive',
+        street: 'Bachweg 5',
+        zipCity: '88456 Ingoldingen',
+        email: 'anna@example.com',
+      });
+
+      const result = processContributions([invoiceMember]);
+      const group = result.payerGroups[0];
+
+      expect(group.street).toBe('Bachweg 5');
+      expect(group.zipCity).toBe('88456 Ingoldingen');
+      expect(group.email).toBe('anna@example.com');
+      expect(group.totalAmount).toBe(17.0); // Passivbeitrag (12 €) + Rechnungsgebühr (5 €)
+      expect(group.invoiceFee).toBe(5.0);
+      expect(group.isInvoice).toBe(true);
     });
   });
 
@@ -1866,7 +1943,7 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
       expect(group.errors.length).toBe(0); // Kein IBAN- oder Mandatsfehler!
       expect(group.selectedForExport).toBe(false); // Nicht für SEPA ausgewählt
       expect(group.totalAmount).toBe(25.0); // Beitrag wird trotzdem berechnet
-      expect(group.warnings.some(w => w.includes('Zahlungsart: Dauerauftrag'))).toBe(true);
+      expect(group.warnings.length).toBe(0); // Keine fälschliche Warnung für reguläre Dauerauftragszahler
 
       // In SEPA-CSV darf der Dauerauftragszahler NICHT exportiert werden
       const sepaCsv = generateSepaCsv(result.payerGroups);
@@ -2073,8 +2150,8 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
       const result = processContributions([invoicePayer, invoicePartner]);
       const group = result.payerGroups[0];
 
-      // Rechnungszahler-Hinweis ist vorhanden, aber KEINE Warnung wegen Lebenspartner
-      expect(group.warnings).toContain('Zahlungsart: Per Rechnung (Selbstzahler, kein SEPA-Einzug).');
+      // Rechnungszahler mit Partner: KEINE Partner-Warnung und keine fälschlichen Warnungen
+      expect(group.warnings.length).toBe(0);
       expect(group.warnings.some(w => w.includes('Lebenspartner'))).toBe(false);
     });
   });

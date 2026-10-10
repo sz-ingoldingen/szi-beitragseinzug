@@ -1,9 +1,11 @@
 import React from 'react';
-import { FileSpreadsheet, Download, GitCompare } from 'lucide-react';
+import { FileSpreadsheet, Download, GitCompare, FileText } from 'lucide-react';
 
 interface ExportBarProps {
   selectedDebitsCount: number;
   totalEuro: number;
+  invoicePayersCount?: number;
+  onOpenInvoices?: () => void;
   onDownloadAudit: () => void;
   onDownloadSepa: () => void;
   onDownloadComparisonAudit?: () => void;
@@ -13,6 +15,8 @@ interface ExportBarProps {
 export function ExportBar({
   selectedDebitsCount,
   totalEuro,
+  invoicePayersCount = 0,
+  onOpenInvoices,
   onDownloadAudit,
   onDownloadSepa,
   onDownloadComparisonAudit,
@@ -43,6 +47,18 @@ export function ExportBar({
             >
               <GitCompare className="w-4 h-4 text-[#EFC415]" />
               <span>Vergleichsbericht (CSV)</span>
+            </button>
+          )}
+
+          {invoicePayersCount > 0 && onOpenInvoices && (
+            <button
+              type="button"
+              onClick={onOpenInvoices}
+              className="bg-[#361B2E] border border-[#EFC415] hover:bg-[#48233D] text-[#FEFCE8] font-bold px-4 py-2.5 rounded-xl text-xs sm:text-sm transition flex items-center gap-2 shadow-sm cursor-pointer"
+              title="Rechnungen für Selbstzahler öffnen und drucken"
+            >
+              <FileText className="w-4 h-4 text-[#EFC415]" />
+              <span>Rechnungen ({invoicePayersCount})</span>
             </button>
           )}
 

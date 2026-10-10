@@ -9,3 +9,5 @@ export { ExportBar } from './ExportBar.tsx';
 export { RuleEditorModal } from './RuleEditorModal.tsx';
 export { RuleManager } from './RuleManager.tsx';
 export { GitHubPublishModal } from './GitHubPublishModal.tsx';
+export { InvoiceDocument } from './InvoiceDocument.tsx';
+export { InvoiceModal } from './InvoiceModal.tsx';
