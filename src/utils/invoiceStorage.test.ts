@@ -62,22 +62,25 @@ describe('invoiceStorage & Invoice Helpers', () => {
   it('erzeugt standardkonformen EPC-GiroCode Payload', () => {
     const payload = generateEpcQrPayload(
       'Schalmeienzug Ingoldingen e.V.',
-      'DE44 6545 0070 0000 0000 00',
+      'DE98 6545 0070 0000 0000 00',
       'SOLADES1BCR',
       25.0,
-      'RE-2026-10401 Mitgl. 10401'
+      'RE-2026-10401'
     );
 
     const lines = payload.split('\n');
+    expect(lines).toHaveLength(11);
     expect(lines[0]).toBe('BCD');
     expect(lines[1]).toBe('002');
     expect(lines[2]).toBe('1');
     expect(lines[3]).toBe('SCT');
     expect(lines[4]).toBe('SOLADES1BCR');
     expect(lines[5]).toBe('Schalmeienzug Ingoldingen e.V.');
-    expect(lines[6]).toBe('DE44654500700000000000');
+    expect(lines[6]).toBe('DE98654500700000000000');
     expect(lines[7]).toBe('EUR25.00');
-    expect(lines[10]).toBe('RE-2026-10401 Mitgl. 10401');
+    expect(lines[8]).toBe(''); // Purpose
+    expect(lines[9]).toBe(''); // Structured
+    expect(lines[10]).toBe('RE-2026-10401'); // Unstructured (letzte Zeile ohne trailing newline)
   });
 
   it('erstellt Rechnungsdaten aus PayerGroup korrekt', () => {
@@ -165,6 +168,7 @@ describe('invoiceStorage & Invoice Helpers', () => {
     );
 
     expect(invoiceData.invoiceNumber).toBe('RE-2026-10401');
+    expect(invoiceData.remittanceInfo).toBe('RE-2026-10401');
     expect(invoiceData.invoiceDate).toBe('15.04.2026');
     expect(invoiceData.dueDate).toBe('29.04.2026'); // +14 Tage
     expect(invoiceData.payerName).toBe('Max Mustermann');

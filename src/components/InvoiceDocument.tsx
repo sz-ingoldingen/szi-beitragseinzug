@@ -211,11 +211,11 @@ export function InvoiceDocument({
 
           {/* EPC QR-Code (GiroCode) */}
           {qrDataUrl && (
-            <div className="flex flex-col items-center bg-white border border-[#DFD0F2] rounded-md p-1.5 shadow-2xs shrink-0 text-center w-28">
+            <div className="flex flex-col items-center bg-white border border-[#DFD0F2] rounded-md p-1.5 shadow-2xs shrink-0 text-center w-32">
               <img
                 src={qrDataUrl}
                 alt="GiroCode für Banking-App"
-                className="w-18 h-18 object-contain"
+                className="w-24 h-24 object-contain"
               />
               <span className="text-[8px] font-bold text-[#572986] mt-0.5 uppercase tracking-wider">
                 GiroCode

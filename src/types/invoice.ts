@@ -58,7 +58,7 @@ export const DEFAULT_CLUB_INVOICE_SETTINGS: ClubInvoiceSettings = {
   website: 'www.schalmeienzug-ingoldingen.de',
   phone: '',
   bankName: 'Kreissparkasse Biberach',
-  iban: 'DE44654500700000000000', // Platzhalter, im UI editierbar
+  iban: 'DE98654500700000000000', // Kreissparkasse Biberach (valide IBAN mit Prüfziffer 98)
   bic: 'SOLADES1BCR',
   creditorId: 'DE98ZZZ09999999999',
   taxNumber: 'Steuernummer: 54001/12345 (Gemeinnützig gem. Freistellungsbescheid FA Biberach)',

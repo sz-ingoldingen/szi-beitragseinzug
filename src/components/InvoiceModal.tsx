@@ -13,7 +13,7 @@ import {
   CreditCard,
   UserCheck,
 } from 'lucide-react';
-import { PayerGroup } from '../utils/sepaCalculator';
+import { PayerGroup, isValidIBAN } from '../utils/sepaCalculator';
 import {
   ClubInvoiceSettings,
   DEFAULT_CLUB_INVOICE_SETTINGS,
@@ -545,16 +545,35 @@ export function InvoiceModal({
                       </div>
 
                       <div>
-                        <label className="block text-[11px] font-semibold text-stone-700 mb-1">
-                          IBAN des Vereins:
-                        </label>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-[11px] font-semibold text-stone-700">
+                            IBAN des Vereins:
+                          </label>
+                          {tempSettings.iban && (
+                            isValidIBAN(tempSettings.iban) ? (
+                              <span className="text-[10px] text-emerald-700 font-semibold flex items-center gap-1">
+                                <CheckCircle className="w-3 h-3 text-emerald-600" />
+                                Gültig (MOD-97)
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-rose-600 font-semibold flex items-center gap-1">
+                                <AlertTriangle className="w-3 h-3 text-rose-500" />
+                                Ungültige Prüfziffer (Apps verweigern Scan!)
+                              </span>
+                            )
+                          )}
+                        </div>
                         <input
                           type="text"
                           value={tempSettings.iban}
                           onChange={e =>
                             setTempSettings({ ...tempSettings, iban: e.target.value })
                           }
-                          className="w-full text-xs p-2 border border-stone-300 rounded-lg font-mono bg-white"
+                          className={`w-full text-xs p-2 border rounded-lg font-mono bg-white ${
+                            tempSettings.iban && !isValidIBAN(tempSettings.iban)
+                              ? 'border-rose-400 focus:ring-rose-400'
+                              : 'border-stone-300'
+                          }`}
                         />
                       </div>
 

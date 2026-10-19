@@ -16,6 +16,18 @@ export function loadClubInvoiceSettings(): ClubInvoiceSettings {
     const raw = window.localStorage.getItem(INVOICE_SETTINGS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_CLUB_INVOICE_SETTINGS };
     const parsed = JSON.parse(raw);
+    // Falls noch die alte ungültige Test-IBAN DE44 gespeichert war, automatisch auf DE98 migrieren
+    if (parsed.iban && parsed.iban.replace(/\s+/g, '') === 'DE44654500700000000000') {
+      parsed.iban = DEFAULT_CLUB_INVOICE_SETTINGS.iban;
+      try {
+        window.localStorage.setItem(
+          INVOICE_SETTINGS_STORAGE_KEY,
+          JSON.stringify({ ...DEFAULT_CLUB_INVOICE_SETTINGS, ...parsed })
+        );
+      } catch {
+        // Ignorieren falls localStorage schreibgeschützt ist
+      }
+    }
     return {
       ...DEFAULT_CLUB_INVOICE_SETTINGS,
       ...parsed,
@@ -49,7 +61,7 @@ export function formatDateGerman(date: Date): string {
 }
 
 /**
- * Erzeugt den EPC-GiroCode-Payload nach Standard EPC069-08 für SEPA-Überweisungen per Banking-App.
+ * Erzeugt den EPC-GiroCode-Payload nach Standard EPC069-12 für SEPA-Überweisungen per Banking-App.
  */
 export function generateEpcQrPayload(
   recipientName: string,
@@ -64,7 +76,7 @@ export function generateEpcQrPayload(
   const formattedAmount = `EUR${amount.toFixed(2)}`;
   const cleanRemittance = (remittanceText || '').trim().slice(0, 140);
 
-  return [
+  const lines = [
     'BCD',
     '002',
     '1',
@@ -73,26 +85,34 @@ export function generateEpcQrPayload(
     cleanName,
     cleanIban,
     formattedAmount,
-    '', // Purpose code
-    '', // Structured Reference
-    cleanRemittance,
-    '', // Beneficiary to originator information
-  ].join('\n');
+    '', // Purpose code (optional)
+    '', // Structured Reference (optional)
+    cleanRemittance, // Unstructured Remittance Text (optional)
+  ];
+
+  // Gemäß EPC069-12: Nicht genutzte optionale Zeilen am Ende der Sequenz
+  // dürfen weggelassen werden. Das letzte Element darf KEINEN nachfolgenden Zeilenumbruch haben!
+  while (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+
+  return lines.join('\n');
 }
 
 /**
  * Erzeugt asynchron eine Data-URL (PNG) des GiroCode-QR-Codes.
+ * Verwendet Standard-Vorgaben (Fehlerkorrektur M, 4 Module Ruhezone, reines Schwarz-Weiß).
  */
 export async function generateQrDataUrl(qrContent: string): Promise<string> {
   if (!qrContent) return '';
   try {
     return await QRCode.toDataURL(qrContent, {
       errorCorrectionLevel: 'M',
-      margin: 1,
-      width: 140,
+      margin: 4, // 4 Module Quiet Zone gemäß EPC/ISO 18004 Vorgabe
+      width: 256, // Hohe Auflösung für gestochen scharfen Scan am Bildschirm und im Druck
       color: {
-        dark: '#261420',
-        light: '#FFFFFF',
+        dark: '#000000', // Reines Schwarz für maximalen Kontrast bei Banking-App Kameras
+        light: '#FFFFFF', // Weißer Hintergrund
       },
     });
   } catch (err) {
@@ -114,7 +134,7 @@ export function createInvoiceDataFromPayer(
   dueDate.setDate(dueDate.getDate() + (clubSettings.defaultPaymentTermDays || 14));
 
   const invoiceNumber = `RE-${year}-${payer.payerId}`;
-  const remittanceInfo = `${invoiceNumber} Mitgl. ${payer.payerId}`;
+  const remittanceInfo = invoiceNumber;
 
   const items: InvoiceItem[] = payer.members.map(m => ({
     memberId: m.id,
