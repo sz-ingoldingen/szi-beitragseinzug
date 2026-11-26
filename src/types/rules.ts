@@ -156,7 +156,7 @@ export const feeRuleSetSchema = z.object({
     honoraryCodes: z.array(z.string()).default([]),
   }).default({
     activeCodes: ['active', 'premium', 'limited', 'twen', 'teen', 'child', 'infant'],
-    passiveCodes: ['passive', 'pprem', 'plimit', 'pinfant', 'pkid', 'pteen', 'ptwen', 'senior'],
+    passiveCodes: ['passive', 'plimit', 'pinfant', 'pkid', 'pteen', 'ptwen', 'senior'],
     guestCodes: ['guest', 'gprem', 'glimit', 'ginfant', 'gkid', 'gteen', 'gtwen'],
     honoraryCodes: ['pprem', 'sponsor', 'ehrenmitglied', 'honorary'],
   }),
@@ -236,7 +236,6 @@ export const DEFAULT_SZI_RULES: FeeRuleSet = {
     ],
     passiveCodes: [
       'passive',
-      'pprem',
       'plimit',
       'pinfant',
       'pkid',

@@ -30,9 +30,9 @@ type ClassificationCategory = 'active' | 'passive' | 'honorary' | 'guest' | 'non
 function getCategoryForCode(code: string, classifications?: StatusClassifications): ClassificationCategory {
   if (!classifications) return 'none';
   const clean = code.toLowerCase().trim();
+  if (classifications.honoraryCodes?.some(c => c.toLowerCase().trim() === clean)) return 'honorary';
   if (classifications.activeCodes?.some(c => c.toLowerCase().trim() === clean)) return 'active';
   if (classifications.passiveCodes?.some(c => c.toLowerCase().trim() === clean)) return 'passive';
-  if (classifications.honoraryCodes?.some(c => c.toLowerCase().trim() === clean)) return 'honorary';
   if (classifications.guestCodes?.some(c => c.toLowerCase().trim() === clean)) return 'guest';
   return 'none';
 }

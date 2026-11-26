@@ -28,6 +28,7 @@ import {
   isGuestStatus,
   maskIBAN,
   normalizeMemberStatus,
+  DEFAULT_SZI_RULES,
 } from './sepaCalculator';
 import { SAMPLE_CSV } from './sampleData';
 
@@ -1442,7 +1443,7 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
 
     it('isPassiveStatus klassifiziert passive Mitglieder korrekt', () => {
       expect(isPassiveStatus('passive')).toBe(true);
-      expect(isPassiveStatus('pprem')).toBe(true);
+      expect(isPassiveStatus('pprem')).toBe(false);
       expect(isPassiveStatus('plimit')).toBe(true);
       expect(isPassiveStatus('pinfant')).toBe(true);
       expect(isPassiveStatus('pkid')).toBe(true);
@@ -2590,6 +2591,89 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
       const members = parseMembersCSV([header, ...rows].join('\n'));
       const result = processContributions(members);
       expect(result.payerGroups[0].warnings.some(w => w.includes('Unbekannte Person'))).toBe(true);
+    });
+
+    it('ordnet bei identischem Namen von Elternteil und Kind niemals das jüngere Kind als Elternteil zu und bevorzugt lebende Mitglieder', () => {
+      const header =
+        'Mitgliedsnummer;Status;Nachname;Vorname;Geburtsdatum;Straße & Nr;IBAN;SEPA-Mandat;Unterschriftsdatum;Elternteil;Lebenspartner';
+      const rows = [
+        // 50001: Vater (1975), referenziert per Name auf nicht in CSV vorhandenen Großvater (namensgleich mit Sohn!)
+        '50001;Aktiv;Schulz;Max;01.01.1975;Weg 1;DE89370400440532013000;MANDAT-50001;01.01.2020;Max Schulz;0',
+        // 50002: Sohn (2014), heißt ebenfalls Max Schulz
+        '50002;Kind;Schulz;Max;01.01.2014;Weg 1;;;;Max Schulz;0',
+        // 50003: Verstorbene Namensvetterin
+        '50003;Verstorben;Schulz;Anna;01.01.1940;Weg 9;;;;0;0',
+        // 50004: Lebende Mutter
+        '50004;Aktiv;Schulz;Anna;01.01.1977;Weg 1;;;;0;Max Schulz',
+        // 50005: Zweites Kind referenziert Anna Schulz (soll 50004, nicht verstorbene 50003 bekommen)
+        '50005;Kind;Schulz;Mia;01.01.2016;Weg 1;;;;Anna Schulz;0',
+      ];
+
+      const members = parseMembersCSV([header, ...rows].join('\n'));
+      expect(members.find(m => m.id === '50001')?.parent1).toBe('Max Schulz'); // nicht 50002!
+      expect(members.find(m => m.id === '50002')?.parent1).toBe('50001');
+      expect(members.find(m => m.id === '50004')?.partner).toBe('50001');
+      expect(members.find(m => m.id === '50005')?.parent1).toBe('50004');
+    });
+  });
+
+  describe('Regression: Spalte 5, Kommentar (Häs), Header-Case-Insensitivity & pprem-Regelwerk', () => {
+    it('markiert aktive Mitglieder nicht als ausgetreten, wenn Spalte 5 in einer Header-CSV z. B. PLZ/Ort oder Geburtsdatum enthält', () => {
+      const customHeaderCsv = [
+        'mitgliedsnummer;status;nachname;vorname;geburtsdatum;plz & ort;iban;sepa-mandat;unterschriftsdatum',
+        '60001;Aktiv;Weber;Tobias;01.01.1982;88456 Ingoldingen;DE89370400440532013000;MANDAT-60001;01.01.2020',
+      ].join('\n');
+
+      const members = parseMembersCSV(customHeaderCsv);
+      expect(members.length).toBe(1);
+      expect(members[0].id).toBe('60001');
+      expect(members[0].resignedDate).toBe('');
+      expect(isResigned(members[0])).toBe(false);
+
+      const result = processContributions(members);
+      expect(result.inactiveMembers.length).toBe(0);
+      expect(result.payerGroups.length).toBe(1);
+      expect(result.payerGroups[0].totalAmount).toBe(25.0);
+    });
+
+    it('löst durch Notizen in Kommentar (Häs) keinen fälschlichen Austritts- oder Ehrenstatus aus', () => {
+      const csv = [
+        'Mitgliedsnummer;Status;Nachname;Vorname;Geburtsdatum;Straße & Nr;IBAN;SEPA-Mandat;Unterschriftsdatum;Kommentar;Kommentar (App);Kommentar (Häs)',
+        '60002;Aktiv;Klein;Sarah;01.01.1990;Weg 2;DE89370400440532013000;MANDAT-60002;01.01.2020;;;Häs muss bei Austritt oder Ehren-Umzug zurückgegeben werden',
+      ].join('\n');
+
+      const members = parseMembersCSV(csv);
+      expect(isResigned(members[0])).toBe(false);
+      expect(isHonoraryMember(members[0])).toBe(false);
+
+      const result = processContributions(members);
+      expect(result.inactiveMembers.length).toBe(0);
+      expect(result.payerGroups[0].totalAmount).toBe(25.0);
+    });
+
+    it('respektiert benutzerdefinierte honoraryCodes auch für "Passiv (EM)" bzw. pprem ohne Bypass', () => {
+      const memberPlainText = createMember({ id: '60003', status: 'Passiv (EM)' });
+      const memberCode = createMember({ id: '60004', status: 'pprem' });
+
+      expect(isHonoraryMember(memberPlainText)).toBe(true);
+      expect(isHonoraryMember(memberCode)).toBe(true);
+      expect(DEFAULT_SZI_RULES.statusClassifications.passiveCodes).not.toContain('pprem');
+      expect(DEFAULT_SZI_RULES.statusClassifications.honoraryCodes).toContain('pprem');
+      expect(DEFAULT_SZI_RULES.statusClassifications.honoraryCodes).toContain('sponsor');
+
+      const customRules = {
+        ...DEFAULT_SZI_RULES,
+        statusClassifications: {
+          ...DEFAULT_SZI_RULES.statusClassifications,
+          honoraryCodes: DEFAULT_SZI_RULES.statusClassifications.honoraryCodes.filter(c => c !== 'pprem'),
+          passiveCodes: [...DEFAULT_SZI_RULES.statusClassifications.passiveCodes, 'pprem'],
+        },
+      };
+
+      expect(isHonoraryMember(memberPlainText, customRules)).toBe(false);
+      expect(isHonoraryMember(memberCode, customRules)).toBe(false);
+      expect(processContributions([memberPlainText], customRules).payerGroups[0].totalAmount).toBe(12.0);
+      expect(processContributions([memberCode], customRules).payerGroups[0].totalAmount).toBe(12.0);
     });
   });
 });

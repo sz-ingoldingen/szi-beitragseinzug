@@ -221,7 +221,6 @@ export const ADULT_ACTIVE_STATUS_CODES: ReadonlySet<string> = new Set([
  */
 export const PASSIVE_STATUS_CODES: ReadonlySet<string> = new Set([
   MemberStatus.PASSIVE,
-  MemberStatus.PPREM,
   MemberStatus.PLIMIT,
   MemberStatus.PINFANT,
   MemberStatus.PKID,
@@ -464,7 +463,6 @@ export function normalizeName(str: string): string {
 export function isHonoraryMember(member: Member, rules?: FeeRuleSet): boolean {
   const rawLower = (member.status || '').toLowerCase().trim();
   const statusClean = normalizeMemberStatus(member.status);
-  if (rawLower.endsWith('(em)')) return true;
   if (rules?.statusClassifications?.honoraryCodes) {
     const honoraryCodes = new Set(rules.statusClassifications.honoraryCodes.map(c => c.toLowerCase().trim()));
     if (honoraryCodes.has(rawLower) || honoraryCodes.has(statusClean)) return true;
@@ -513,10 +511,13 @@ export function isHonoraryMember(member: Member, rules?: FeeRuleSet): boolean {
 export const isHonoraryBoard = isHonoraryMember;
 
 /**
- * Ermittelt ein eventuelles Austrittsdatum aus dem Alt-Rohindex [5],
- * sofern dieser nicht leer/'0' ist und nicht der Straße entspricht.
+ * Ermittelt das effektive Austrittsdatum aus `resignedDate` bzw. (nur bei manuell
+ * konstruierten Legacy-Objekten ohne gesetztes `resignedDate`) aus Rohindex [5].
  */
-function getResignedRawFallback(member: Member): string {
+function getEffectiveResignedDate(member: Member): string {
+  if (member.resignedDate !== undefined) {
+    return member.resignedDate.trim();
+  }
   const rawCol5 = member.raw?.[5]?.trim() ?? '';
   const streetClean = (member.street ?? '').trim();
   if (!rawCol5 || rawCol5 === '0' || rawCol5 === streetClean) {
@@ -531,8 +532,7 @@ function getResignedRawFallback(member: Member): string {
 export function isResigned(member: Member): boolean {
   const status = normalizeMemberStatus(member.status);
   const comment = (member.comment || '').toLowerCase().trim();
-  const rawFallback = getResignedRawFallback(member);
-  const resignedStr = (member.resignedDate || rawFallback).trim();
+  const resignedStr = getEffectiveResignedDate(member);
   const hasResignedDate = resignedStr.length > 0 && resignedStr !== '0';
 
   return (
@@ -586,30 +586,43 @@ export function parseMembersCSV(csvText: string, referenceDate: Date = getDefaul
     skipEmptyLines: true,
   });
 
-  if (!result.data || result.data.length < 2) {
+  if (!result.data || result.data.length === 0) {
     throw new Error('Die CSV-Datei enthält keine ausreichenden Datenzeilen.');
   }
 
   const headerRow = result.data[0].map(h => (h || '').replace(/^\uFEFF/, '').trim());
-  const rows = result.data.slice(1);
+  const headerRowLower = headerRow.map(h => h.toLowerCase());
 
-  const hasHeaderRow = headerRow.some(h =>
-    ['mitgliedsnummer', 'status', 'nachname', 'vorname', 'iban'].includes(h.toLowerCase())
+  const hasHeaderRow = headerRowLower.some(h =>
+    ['mitgliedsnummer', 'status', 'nachname', 'vorname', 'iban'].includes(h)
   );
+  const rows = hasHeaderRow ? result.data.slice(1) : result.data;
+
+  if (rows.length === 0) {
+    throw new Error('Die CSV-Datei enthält keine ausreichenden Datenzeilen.');
+  }
 
   let parent1Idx = -1;
   let parent2Idx = -1;
-  headerRow.forEach((col, idx) => {
-    if (col === 'Elternteil') {
-      if (parent1Idx === -1) parent1Idx = idx;
-      else parent2Idx = idx;
-    }
-  });
+  if (hasHeaderRow) {
+    headerRowLower.forEach((col, idx) => {
+      if (col === 'elternteil') {
+        if (parent1Idx === -1) parent1Idx = idx;
+        else if (parent2Idx === -1) parent2Idx = idx;
+      }
+    });
+  } else {
+    parent1Idx = 26;
+    parent2Idx = 27;
+  }
 
   const getCol = (row: string[], colName: string, fallbackIdx = -1): string => {
-    const idx = headerRow.indexOf(colName);
-    if (idx !== -1 && row[idx] !== undefined) return (row[idx] || '').trim();
-    if (!hasHeaderRow && fallbackIdx !== -1 && row[fallbackIdx] !== undefined) return (row[fallbackIdx] || '').trim();
+    if (hasHeaderRow) {
+      const idx = headerRowLower.indexOf(colName.toLowerCase());
+      if (idx !== -1 && row[idx] !== undefined) return (row[idx] || '').trim();
+    } else if (fallbackIdx !== -1 && row[fallbackIdx] !== undefined) {
+      return (row[fallbackIdx] || '').trim();
+    }
     return '';
   };
 
@@ -643,7 +656,7 @@ export function parseMembersCSV(csvText: string, referenceDate: Date = getDefaul
     const maskGroup = getCol(r, 'Maskengruppe', 31);
     const danceGroup = getCol(r, 'Tanzgruppe', 33) || getCol(r, 'Dienstgruppe');
     const comment =
-      [getCol(r, 'Kommentar', 41), getCol(r, 'Kommentar (App)'), getCol(r, 'Kommentar (Häs)')]
+      [getCol(r, 'Kommentar', 41), getCol(r, 'Kommentar (App)')]
         .filter(Boolean)
         .join(' | ');
     const resignedDate =
@@ -744,26 +757,45 @@ export function resolveRelationReferences(members: Member[]): Member[] {
     const normRef = normalizeName(clean);
     if (!normRef) return clean;
 
-    const candidates = (nameMap.get(normRef) || []).filter(c => c.id !== self.id);
+    const candidates = (nameMap.get(normRef) || []).filter(c => Boolean(c.id) && c.id !== self.id);
     if (candidates.length === 0) return clean;
-    if (candidates.length === 1) return candidates[0].id;
+
+    const livingCandidates = candidates.filter(c => !isInactiveMember(c));
+    const pool = livingCandidates.length > 0 ? livingCandidates : candidates;
 
     if (role === 'parent') {
-      const olderOrPayer = candidates.find(c =>
-        (self.age !== null && c.age !== null && c.age > self.age) || hasPayerCredentials(c)
+      // Ein Elternteil kann nicht gleich alt oder jünger als das Kind sein
+      const agePlausible = pool.filter(
+        c => self.age === null || c.age === null || c.age > self.age
+      );
+      if (agePlausible.length === 0) return clean;
+      if (agePlausible.length === 1) return agePlausible[0].id;
+
+      const olderPayer = agePlausible.find(
+        c => self.age !== null && c.age !== null && c.age > self.age && hasPayerCredentials(c)
+      );
+      if (olderPayer) return olderPayer.id;
+
+      const olderOrPayer = agePlausible.find(
+        c => (self.age !== null && c.age !== null && c.age > self.age) || hasPayerCredentials(c)
       );
       if (olderOrPayer) return olderOrPayer.id;
-    } else {
-      const mutual = candidates.find(c => {
-        const cPartnerNorm = normalizeName(c.partner);
-        return c.partner === self.id || (Boolean(cPartnerNorm) && cPartnerNorm === normalizeName(self.fullName));
-      });
-      if (mutual) return mutual.id;
-      const adultOrPayer = candidates.find(c => hasPayerCredentials(c) || (c.age !== null && c.age >= 18));
-      if (adultOrPayer) return adultOrPayer.id;
+
+      return agePlausible[0].id;
     }
 
-    return candidates[0].id;
+    if (pool.length === 1) return pool[0].id;
+
+    const mutual = pool.find(c => {
+      const cPartnerNorm = normalizeName(c.partner);
+      return c.partner === self.id || (Boolean(cPartnerNorm) && cPartnerNorm === normalizeName(self.fullName));
+    });
+    if (mutual) return mutual.id;
+
+    const adultOrPayer = pool.find(c => hasPayerCredentials(c) || (c.age !== null && c.age >= 18));
+    if (adultOrPayer) return adultOrPayer.id;
+
+    return pool[0].id;
   };
 
   return members.map(m => {
@@ -827,17 +859,15 @@ export function processContributions(
   // Alle gekündigten und verstorbenen Mitglieder erfassen
   resolvedMembers.forEach(m => {
     if (isInactiveMember(m)) {
-      const rawFallback = getResignedRawFallback(m);
+      const resignedDateStr = getEffectiveResignedDate(m);
       inactiveMembers.push({
         ...m,
         inactiveType: isDeceased(m) ? 'deceased' : 'resigned',
         reasonText: isDeceased(m)
           ? 'Verstorben (kein Beitragseinzug)'
-          : (m.resignedDate && m.resignedDate !== '0'
-              ? `Ausgetreten seit ${m.resignedDate} (kein Beitragseinzug)`
-              : (rawFallback
-                  ? `Ausgetreten seit ${rawFallback} (kein Beitragseinzug)`
-                  : 'Gekündigt / Ausgetreten (kein Beitragseinzug)')),
+          : (resignedDateStr && resignedDateStr !== '0'
+              ? `Ausgetreten seit ${resignedDateStr} (kein Beitragseinzug)`
+              : 'Gekündigt / Ausgetreten (kein Beitragseinzug)'),
       });
     }
   });

@@ -55,7 +55,6 @@
     ],
     "passiveCodes": [
       "passive",
-      "pprem",
       "plimit",
       "pinfant",
       "pkid",
@@ -64,6 +63,9 @@
       "passiv"
     ],
     "honoraryCodes": [
+      "pprem",
+      "sponsor",
+      "ehrenmitglied",
       "honorary"
     ],
     "guestCodes": [
