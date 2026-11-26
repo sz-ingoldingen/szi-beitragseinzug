@@ -98,7 +98,7 @@ export const MemberStatus = {
 
   // Passive Mitglieder
   PASSIVE: 'passive', // Passiv
-  PPREM: 'pprem', // Passiv (Premium)
+  PPREM: 'pprem', // Passiv (EM)
   PLIMIT: 'plimit', // Passiv (Limitiert)
   PTWEN: 'ptwen', // Passiv (Jungaktiv)
   PTEEN: 'pteen', // Passiv (Jugend)
@@ -115,8 +115,8 @@ export const MemberStatus = {
   GKID: 'gkid', // Gast (Kind)
   GINFANT: 'ginfant', // Gast (Kleinkind)
 
-  // Ehrenmitglied
-  SPONSOR: 'sponsor', // In der Vereinsverwaltung als "Ehrenmitglied" hinterlegt
+  // Förderer / Ehrenmitglied
+  SPONSOR: 'sponsor', // Förderer
 
   // Temporär / Inaktiv
   TEMP: 'temp', // Temporär
@@ -171,7 +171,7 @@ export const MEMBER_STATUS_LABELS: Record<string, string> = {
   [MemberStatus.TWEN]: 'Jungaktiv',
 
   [MemberStatus.PASSIVE]: 'Passiv',
-  [MemberStatus.PPREM]: 'Passiv (Premium)',
+  [MemberStatus.PPREM]: 'Passiv (EM)',
   [MemberStatus.PLIMIT]: 'Passiv (Limitiert)',
   [MemberStatus.PINFANT]: 'Passiv (Kleinkind)',
   [MemberStatus.PKID]: 'Passiv (Kind)',
@@ -187,7 +187,7 @@ export const MEMBER_STATUS_LABELS: Record<string, string> = {
   [MemberStatus.GTEEN]: 'Gast (Jugend)',
   [MemberStatus.GTWEN]: 'Gast (Jungaktiv)',
 
-  [MemberStatus.SPONSOR]: 'Ehrenmitglied',
+  [MemberStatus.SPONSOR]: 'Förderer',
   [MemberStatus.TEMP]: 'Temporär',
   [MemberStatus.RESIGNED]: 'Ausgeschieden',
   [MemberStatus.DECEASED]: 'Verstorben',
@@ -259,10 +259,32 @@ export const GUEST_STATUS_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Reverse-Mapping von lesbaren Klartext-Status (kleingeschrieben) auf die kanonischen Status-Codes.
+ */
+const STATUS_LABEL_TO_CODE: Record<string, string> = {
+  ...Object.fromEntries(
+    Object.entries(MEMBER_STATUS_LABELS).map(([code, label]) => [label.toLowerCase().trim(), code])
+  ),
+  'ausgetreten': MemberStatus.RESIGNED,
+  'gekündigt': MemberStatus.RESIGNED,
+  'gekuendigt': MemberStatus.RESIGNED,
+};
+
+/**
+ * Normalisiert einen Status-Wert (egal ob technischer Code wie "pkid" oder Klartext wie "Passiv (Kind)")
+ * auf den kanonischen kleingeschriebenen Status-Code.
+ */
+export function normalizeMemberStatus(status: string): string {
+  const clean = (status || '').toLowerCase().trim();
+  if (!clean) return '';
+  return STATUS_LABEL_TO_CODE[clean] || clean;
+}
+
+/**
  * Gibt die lesbare Bezeichnung für einen Status-Code zurück.
  */
 export function getMemberStatusLabel(status: string): string {
-  const clean = (status || '').toLowerCase().trim();
+  const clean = normalizeMemberStatus(status);
   return MEMBER_STATUS_LABELS[clean] || status || 'Unbekannt';
 }
 
@@ -270,10 +292,11 @@ export function getMemberStatusLabel(status: string): string {
  * Prüft, ob ein Status als aktiv gilt.
  */
 export function isActiveStatus(status: string, rules?: FeeRuleSet): boolean {
-  const clean = (status || '').toLowerCase().trim();
+  const rawLower = (status || '').toLowerCase().trim();
+  const clean = normalizeMemberStatus(status);
   if (rules?.statusClassifications?.activeCodes) {
     const list = rules.statusClassifications.activeCodes.map(c => c.toLowerCase().trim());
-    return list.includes(clean) || (clean === 'aktiv' && list.includes('active'));
+    return list.includes(rawLower) || list.includes(clean) || (clean === 'aktiv' && list.includes('active'));
   }
   return ACTIVE_STATUS_CODES.has(clean) || clean === 'aktiv';
 }
@@ -282,10 +305,11 @@ export function isActiveStatus(status: string, rules?: FeeRuleSet): boolean {
  * Prüft, ob ein Status als passiv gilt.
  */
 export function isPassiveStatus(status: string, rules?: FeeRuleSet): boolean {
-  const clean = (status || '').toLowerCase().trim();
+  const rawLower = (status || '').toLowerCase().trim();
+  const clean = normalizeMemberStatus(status);
   if (rules?.statusClassifications?.passiveCodes) {
     const list = rules.statusClassifications.passiveCodes.map(c => c.toLowerCase().trim());
-    return list.includes(clean) || (clean === 'passiv' && list.includes('passive'));
+    return list.includes(rawLower) || list.includes(clean) || (clean === 'passiv' && list.includes('passive'));
   }
   return PASSIVE_STATUS_CODES.has(clean) || clean === 'passiv';
 }
@@ -294,7 +318,7 @@ export function isPassiveStatus(status: string, rules?: FeeRuleSet): boolean {
  * Prüft, ob ein Status auf ein Kind oder einen Jugendlichen hinweist.
  */
 export function isChildOrYouthStatus(status: string): boolean {
-  const clean = (status || '').toLowerCase().trim();
+  const clean = normalizeMemberStatus(status);
   return CHILD_YOUTH_STATUS_CODES.has(clean) || clean.includes('kind') || clean.includes('jugend');
 }
 
@@ -302,7 +326,7 @@ export function isChildOrYouthStatus(status: string): boolean {
  * Prüft, ob ein Status ein Gast-Status ist.
  */
 export function isGuestStatus(status: string): boolean {
-  const clean = (status || '').toLowerCase().trim();
+  const clean = normalizeMemberStatus(status);
   return GUEST_STATUS_CODES.has(clean) || clean.startsWith('gast');
 }
 
@@ -438,13 +462,15 @@ export function normalizeName(str: string): string {
  * sind NICHT beitragsfrei und zahlen den regulären Mitgliedsbeitrag.
  */
 export function isHonoraryMember(member: Member, rules?: FeeRuleSet): boolean {
-  const statusClean = (member.status || '').toLowerCase().trim();
+  const rawLower = (member.status || '').toLowerCase().trim();
+  const statusClean = normalizeMemberStatus(member.status);
+  if (rawLower.endsWith('(em)')) return true;
   if (rules?.statusClassifications?.honoraryCodes) {
     const honoraryCodes = new Set(rules.statusClassifications.honoraryCodes.map(c => c.toLowerCase().trim()));
-    if (honoraryCodes.has(statusClean)) return true;
+    if (honoraryCodes.has(rawLower) || honoraryCodes.has(statusClean)) return true;
   } else {
-    const defaultCodes = new Set([MemberStatus.SPONSOR, 'sponsor', 'ehrenmitglied', 'honorary']);
-    if (defaultCodes.has(statusClean)) return true;
+    const defaultCodes = new Set([MemberStatus.PPREM, MemberStatus.SPONSOR, 'pprem', 'sponsor', 'ehrenmitglied', 'honorary']);
+    if (defaultCodes.has(rawLower) || defaultCodes.has(statusClean)) return true;
   }
 
   const fields = [
@@ -487,12 +513,26 @@ export function isHonoraryMember(member: Member, rules?: FeeRuleSet): boolean {
 export const isHonoraryBoard = isHonoraryMember;
 
 /**
+ * Ermittelt ein eventuelles Austrittsdatum aus dem Alt-Rohindex [5],
+ * sofern dieser nicht leer/'0' ist und nicht der Straße entspricht.
+ */
+function getResignedRawFallback(member: Member): string {
+  const rawCol5 = member.raw?.[5]?.trim() ?? '';
+  const streetClean = (member.street ?? '').trim();
+  if (!rawCol5 || rawCol5 === '0' || rawCol5 === streetClean) {
+    return '';
+  }
+  return rawCol5;
+}
+
+/**
  * Prüft, ob ein Mitglied ausgetreten / gekündigt ist.
  */
 export function isResigned(member: Member): boolean {
-  const status = (member.status || '').toLowerCase().trim();
+  const status = normalizeMemberStatus(member.status);
   const comment = (member.comment || '').toLowerCase().trim();
-  const resignedStr = (member.resignedDate || (member.raw && member.raw[5] ? member.raw[5].trim() : '')).trim();
+  const rawFallback = getResignedRawFallback(member);
+  const resignedStr = (member.resignedDate || rawFallback).trim();
   const hasResignedDate = resignedStr.length > 0 && resignedStr !== '0';
 
   return (
@@ -518,7 +558,7 @@ export function isResigned(member: Member): boolean {
  * Prüft, ob ein Mitglied verstorben ist.
  */
 export function isDeceased(member: Member): boolean {
-  const status = (member.status || '').toLowerCase().trim();
+  const status = normalizeMemberStatus(member.status);
   const comment = (member.comment || '').toLowerCase().trim();
   return (
     status === MemberStatus.DECEASED ||
@@ -553,6 +593,10 @@ export function parseMembersCSV(csvText: string, referenceDate: Date = getDefaul
   const headerRow = result.data[0].map(h => (h || '').replace(/^\uFEFF/, '').trim());
   const rows = result.data.slice(1);
 
+  const hasHeaderRow = headerRow.some(h =>
+    ['mitgliedsnummer', 'status', 'nachname', 'vorname', 'iban'].includes(h.toLowerCase())
+  );
+
   let parent1Idx = -1;
   let parent2Idx = -1;
   headerRow.forEach((col, idx) => {
@@ -565,15 +609,15 @@ export function parseMembersCSV(csvText: string, referenceDate: Date = getDefaul
   const getCol = (row: string[], colName: string, fallbackIdx = -1): string => {
     const idx = headerRow.indexOf(colName);
     if (idx !== -1 && row[idx] !== undefined) return (row[idx] || '').trim();
-    if (fallbackIdx !== -1 && row[fallbackIdx] !== undefined) return (row[fallbackIdx] || '').trim();
+    if (!hasHeaderRow && fallbackIdx !== -1 && row[fallbackIdx] !== undefined) return (row[fallbackIdx] || '').trim();
     return '';
   };
 
-  return rows.map((r, rowIndex) => {
+  const parsedMembers = rows.map((r, rowIndex) => {
     const memberId = getCol(r, 'Mitgliedsnummer', 0);
     const firstName = getCol(r, 'Vorname', 8);
     const lastName = getCol(r, 'Nachname', 7);
-    const status = getCol(r, 'Status', 6).toLowerCase();
+    const status = normalizeMemberStatus(getCol(r, 'Status', 6));
     const birthDate = getCol(r, 'Geburtsdatum', 11);
     const age = calculateAge(birthDate, referenceDate);
 
@@ -597,8 +641,11 @@ export function parseMembersCSV(csvText: string, referenceDate: Date = getDefaul
     const otherFunction = getCol(r, 'Sonstige Funktion', 20);
 
     const maskGroup = getCol(r, 'Maskengruppe', 31);
-    const danceGroup = getCol(r, 'Tanzgruppe', 33);
-    const comment = getCol(r, 'Kommentar', 41);
+    const danceGroup = getCol(r, 'Tanzgruppe', 33) || getCol(r, 'Dienstgruppe');
+    const comment =
+      [getCol(r, 'Kommentar', 41), getCol(r, 'Kommentar (App)'), getCol(r, 'Kommentar (Häs)')]
+        .filter(Boolean)
+        .join(' | ');
     const resignedDate =
       getCol(r, 'Ausgetreten seit (Import)') ||
       getCol(r, 'Ausgetreten seit') ||
@@ -606,7 +653,7 @@ export function parseMembersCSV(csvText: string, referenceDate: Date = getDefaul
       getCol(r, 'Ausgetreten am') ||
       getCol(r, 'Kündigungsdatum') ||
       getCol(r, 'Austritt') ||
-      (r[5] !== undefined ? r[5].trim() : '');
+      (!hasHeaderRow && r[5] !== undefined ? r[5].trim() : '');
 
     const street =
       getCol(r, 'Straße & Nr', 9) ||
@@ -658,6 +705,82 @@ export function parseMembersCSV(csvText: string, referenceDate: Date = getDefaul
       raw: r,
     };
   });
+
+  return resolveRelationReferences(parsedMembers);
+}
+
+function hasPayerCredentials(m: Member): boolean {
+  const isInvoice = isInvoicePayer(m.iban);
+  const isStandingOrder = isStandingOrderPayer(m.iban);
+  const hasValidIban = m.iban.length > 0;
+  const hasMandate = m.sepaMandate.length > 0 && m.sepaMandate.toLowerCase() !== 'n.a.';
+  return isInvoice || isStandingOrder || (hasValidIban && hasMandate);
+}
+
+/**
+ * Löst Namensreferenzen in parent1, parent2 und partner auf die jeweilige Mitgliedsnummer (id) auf,
+ * falls die Export-CSV Namen statt Mitgliedsnummern enthält.
+ * Bereits gültige Mitgliedsnummern bleiben unverändert.
+ */
+export function resolveRelationReferences(members: Member[]): Member[] {
+  const idMap = new Map<string, Member>();
+  const nameMap = new Map<string, Member[]>();
+
+  members.forEach(m => {
+    if (m.id) idMap.set(m.id, m);
+    const norm = normalizeName(m.fullName);
+    if (norm) {
+      const list = nameMap.get(norm) || [];
+      list.push(m);
+      nameMap.set(norm, list);
+    }
+  });
+
+  const resolveRef = (ref: string, self: Member, role: 'parent' | 'partner'): string => {
+    const clean = (ref || '').trim();
+    if (!clean || clean === '0') return clean || '0';
+    if (idMap.has(clean)) return clean;
+
+    const normRef = normalizeName(clean);
+    if (!normRef) return clean;
+
+    const candidates = (nameMap.get(normRef) || []).filter(c => c.id !== self.id);
+    if (candidates.length === 0) return clean;
+    if (candidates.length === 1) return candidates[0].id;
+
+    if (role === 'parent') {
+      const olderOrPayer = candidates.find(c =>
+        (self.age !== null && c.age !== null && c.age > self.age) || hasPayerCredentials(c)
+      );
+      if (olderOrPayer) return olderOrPayer.id;
+    } else {
+      const mutual = candidates.find(c => {
+        const cPartnerNorm = normalizeName(c.partner);
+        return c.partner === self.id || (Boolean(cPartnerNorm) && cPartnerNorm === normalizeName(self.fullName));
+      });
+      if (mutual) return mutual.id;
+      const adultOrPayer = candidates.find(c => hasPayerCredentials(c) || (c.age !== null && c.age >= 18));
+      if (adultOrPayer) return adultOrPayer.id;
+    }
+
+    return candidates[0].id;
+  };
+
+  return members.map(m => {
+    const parent1 = resolveRef(m.parent1, m, 'parent');
+    const parent2 = resolveRef(m.parent2, m, 'parent');
+    const partner = resolveRef(m.partner, m, 'partner');
+
+    if (parent1 === m.parent1 && parent2 === m.parent2 && partner === m.partner) {
+      return m;
+    }
+    return {
+      ...m,
+      parent1,
+      parent2,
+      partner,
+    };
+  });
 }
 
 /**
@@ -673,18 +796,16 @@ export function processContributions(
   const singleRates = currentRules.rates.single;
   const familyRates = currentRules.rates.family;
 
+  const resolvedMembers = resolveRelationReferences(members);
+
   const memberMap = new Map<string, Member>();
-  members.forEach(m => memberMap.set(m.id, m));
+  resolvedMembers.forEach(m => memberMap.set(m.id, m));
 
   const payers: Member[] = [];
   const nonPayers: Member[] = [];
 
-  members.forEach(m => {
-    const isInvoice = isInvoicePayer(m.iban);
-    const isStandingOrder = isStandingOrderPayer(m.iban);
-    const hasValidIban = m.iban.length > 0;
-    const hasMandate = m.sepaMandate.length > 0 && m.sepaMandate.toLowerCase() !== 'n.a.';
-    if (isInvoice || isStandingOrder || (hasValidIban && hasMandate)) {
+  resolvedMembers.forEach(m => {
+    if (hasPayerCredentials(m)) {
       payers.push(m);
     } else {
       nonPayers.push(m);
@@ -704,16 +825,19 @@ export function processContributions(
   const inactiveMembers: InactiveMember[] = [];
 
   // Alle gekündigten und verstorbenen Mitglieder erfassen
-  members.forEach(m => {
+  resolvedMembers.forEach(m => {
     if (isInactiveMember(m)) {
+      const rawFallback = getResignedRawFallback(m);
       inactiveMembers.push({
         ...m,
         inactiveType: isDeceased(m) ? 'deceased' : 'resigned',
         reasonText: isDeceased(m)
           ? 'Verstorben (kein Beitragseinzug)'
-          : (m.raw && m.raw[5] && m.raw[5] !== '0'
-              ? `Ausgetreten seit ${m.raw[5]} (kein Beitragseinzug)`
-              : 'Gekündigt / Ausgetreten (kein Beitragseinzug)'),
+          : (m.resignedDate && m.resignedDate !== '0'
+              ? `Ausgetreten seit ${m.resignedDate} (kein Beitragseinzug)`
+              : (rawFallback
+                  ? `Ausgetreten seit ${rawFallback} (kein Beitragseinzug)`
+                  : 'Gekündigt / Ausgetreten (kein Beitragseinzug)')),
       });
     }
   });

@@ -27,6 +27,7 @@ import {
   isChildOrYouthStatus,
   isGuestStatus,
   maskIBAN,
+  normalizeMemberStatus,
 } from './sepaCalculator';
 import { SAMPLE_CSV } from './sampleData';
 
@@ -1399,7 +1400,7 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
 
       // Passive
       expect(getMemberStatusLabel('passive')).toBe('Passiv');
-      expect(getMemberStatusLabel('pprem')).toBe('Passiv (Premium)');
+      expect(getMemberStatusLabel('pprem')).toBe('Passiv (EM)');
       expect(getMemberStatusLabel('plimit')).toBe('Passiv (Limitiert)');
       expect(getMemberStatusLabel('pinfant')).toBe('Passiv (Kleinkind)');
       expect(getMemberStatusLabel('pkid')).toBe('Passiv (Kind)');
@@ -1417,7 +1418,7 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
       expect(getMemberStatusLabel('gtwen')).toBe('Gast (Jungaktiv)');
 
       // Sonderstatus
-      expect(getMemberStatusLabel('sponsor')).toBe('Ehrenmitglied');
+      expect(getMemberStatusLabel('sponsor')).toBe('Förderer');
       expect(getMemberStatusLabel('temp')).toBe('Temporär');
       expect(getMemberStatusLabel('resigned')).toBe('Ausgeschieden');
       expect(getMemberStatusLabel('deceased')).toBe('Verstorben');
@@ -2415,6 +2416,180 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
       expect(result.unassignedMembers[0].issue).toContain(
         'Hinterlegtes Elternteil Nr. 99998 existiert nicht in der Mitgliederliste – Stammdaten prüfen'
       );
+    });
+  });
+
+  describe('Neues CSV-Exportformat ohne Importspalten (Spalte 5 = Straße & Nr)', () => {
+    const NEW_FORMAT_CSV = [
+      'Mitgliedsnummer;Reihenfolge;Status;Nachname;Vorname;Straße & Nr;PLZ & Ort;Geburtsdatum;Telefonnummer;Handynummer;Email;Email (offiziell);Eintrittsdatum;Laufnummer(n);Funktion Vorstandschaft;Funktion im Verein;Sonstige Funktion;Kontoinhaber;IBAN;BIC;SEPA-Mandat;Unterschriftsdatum;Elternteil;Elternteil;Lebenspartner;Maskengruppe;Familienbeitrag (Zahler);Familienbeitrag;Dienstgruppe;Kommentar;Kommentar (App);Kommentar (Häs)',
+      '20001;1;active;Muster;Max;Hauptstraße 10;88456 Ingoldingen;01.01.1985;07355-1234;;max@example.com;;2015-05-01;;;;;Muster, Max;DE89370400440532013000;TESTDEDDXXX;MANDAT-20001;01.05.2015;0;0;0;Akkord;0;0;;;;',
+      '20002;2;resigned;Austritt;Anna;Kirchweg 5;88456 Ingoldingen;15.03.1990;;;;;2018-01-01;;;;;Austritt, Anna;;;;;0;0;0;;0;0;;;;',
+      '20003;3;deceased;Verstorben;Otto;Friedhofsweg 1;88456 Ingoldingen;10.10.1940;;;;;1970-01-01;;;;;Verstorben, Otto;;;;;0;0;0;;0;0;;;;',
+    ].join('\n');
+
+    it('behandelt aktive Mitglieder mit Adresse in Spalte 5 nicht fälschlich als inaktiv', () => {
+      const members = parseMembersCSV(NEW_FORMAT_CSV);
+      expect(members.length).toBe(3);
+
+      const max = members[0];
+      expect(max.street).toBe('Hauptstraße 10');
+      expect(max.resignedDate).toBe('');
+      expect(isResigned(max)).toBe(false);
+      expect(isInactiveMember(max)).toBe(false);
+
+      const anna = members[1];
+      expect(anna.street).toBe('Kirchweg 5');
+      expect(isResigned(anna)).toBe(true);
+      expect(isInactiveMember(anna)).toBe(true);
+
+      const otto = members[2];
+      expect(otto.street).toBe('Friedhofsweg 1');
+      expect(isDeceased(otto)).toBe(true);
+      expect(isInactiveMember(otto)).toBe(true);
+
+      const result = processContributions(members);
+
+      // Max ist regulärer Zahler
+      expect(result.payerGroups.length).toBe(1);
+      expect(result.payerGroups[0].payerId).toBe('20001');
+      expect(result.payerGroups[0].totalAmount).toBe(25.0);
+
+      // Nur Anna und Otto sind inaktiv
+      expect(result.inactiveMembers.length).toBe(2);
+      expect(result.inactiveMembers.map(m => m.id)).toEqual(['20002', '20003']);
+      expect(result.inactiveMembers.find(m => m.id === '20002')?.reasonText).toBe(
+        'Gekündigt / Ausgetreten (kein Beitragseinzug)'
+      );
+    });
+
+    it('erkennt identische Straße in Spalte 5 auch bei führenden/nachgestellten Leerzeichen (trim)', () => {
+      const csvWithSpaces = [
+        'Mitgliedsnummer;Reihenfolge;Status;Nachname;Vorname;Straße & Nr;PLZ & Ort;Geburtsdatum;Telefonnummer;Handynummer;Email;Email (offiziell);Eintrittsdatum;Laufnummer(n);Funktion Vorstandschaft;Funktion im Verein;Sonstige Funktion;Kontoinhaber;IBAN;BIC;SEPA-Mandat;Unterschriftsdatum;Elternteil;Elternteil;Lebenspartner;Maskengruppe;Familienbeitrag (Zahler);Familienbeitrag;Dienstgruppe;Kommentar;Kommentar (App);Kommentar (Häs)',
+        '20004;1;active;Muster;Max;  Hauptstraße 10  ;88456 Ingoldingen;01.05.1985;;;;;2015-01-01;;;;;Muster, Max;DE89370400440532013000;TESTDEDDXXX;MANDAT-20004;01.01.2015;0;0;0;;0;0;;;;',
+      ].join('\n');
+
+      const members = parseMembersCSV(csvWithSpaces);
+      expect(members.length).toBe(1);
+      expect(members[0].street).toBe('Hauptstraße 10');
+      expect(members[0].raw[5]).toBe('  Hauptstraße 10  ');
+      expect(isResigned(members[0])).toBe(false);
+      expect(isInactiveMember(members[0])).toBe(false);
+    });
+  });
+
+  describe('Lesbare Status-Texte aus neuem CSV-Export (z. B. Aktiv, Passiv, Passiv (EM), Passiv (Kind), Kind)', () => {
+    it('normalisiert lesbare Status-Bezeichnungen auf kanonische Status-Codes', () => {
+      expect(normalizeMemberStatus('Aktiv')).toBe('active');
+      expect(normalizeMemberStatus('Passiv')).toBe('passive');
+      expect(normalizeMemberStatus('Passiv (EM)')).toBe('pprem');
+      expect(normalizeMemberStatus('Passiv (Kind)')).toBe('pkid');
+      expect(normalizeMemberStatus('Kind')).toBe('child');
+      expect(normalizeMemberStatus('Aktiv (50%)')).toBe('premium');
+      expect(normalizeMemberStatus('Aktiv (Limitiert)')).toBe('limited');
+      expect(normalizeMemberStatus('Rentner')).toBe('senior');
+      expect(normalizeMemberStatus('Förderer')).toBe('sponsor');
+      expect(normalizeMemberStatus('Ehrenmitglied')).toBe('ehrenmitglied');
+      expect(normalizeMemberStatus('Ausgeschieden')).toBe('resigned');
+      expect(normalizeMemberStatus('Verstorben')).toBe('deceased');
+      expect(normalizeMemberStatus('Gast')).toBe('guest');
+    });
+
+    it('erkennt Status-Helper direkt mit lesbaren Texten', () => {
+      expect(isActiveStatus('Aktiv')).toBe(true);
+      expect(isActiveStatus('Kind')).toBe(true);
+      expect(isPassiveStatus('Passiv')).toBe(true);
+      expect(isPassiveStatus('Passiv (Kind)')).toBe(true);
+      expect(isChildOrYouthStatus('Passiv (Kind)')).toBe(true);
+      expect(isChildOrYouthStatus('Kind')).toBe(true);
+      expect(isGuestStatus('Gast')).toBe(true);
+    });
+
+    it('berechnet Beiträge mit lesbaren Status-Texten im neuen Spaltenlayout korrekt', () => {
+      const header =
+        'Mitgliedsnummer;Reihenfolge;Status;Nachname;Vorname;Straße & Nr;PLZ & Ort;Geburtsdatum;Telefonnummer;Handynummer;Email;Email (offiziell);Eintrittsdatum;Laufnummer(n);Funktion Vorstandschaft;Funktion im Verein;Sonstige Funktion;Kontoinhaber;IBAN;BIC;SEPA-Mandat;Unterschriftsdatum;Elternteil;Elternteil;Lebenspartner;Maskengruppe;Familienbeitrag (Zahler);Familienbeitrag;Dienstgruppe;Kommentar;Kommentar (App);Kommentar (Häs)';
+
+      const rows = [
+        // 30001: Einzelzahler Aktiv -> 25 €
+        '30001;1;Aktiv;Aktivmann;Stefan;Weg 1;88456 Ingoldingen;01.01.1985;;;;;;;;;;Aktivmann, Stefan;DE89370400440532013000;TESTDEDDXXX;MANDAT-30001;01.01.2020;0;0;0;;;;;;;',
+        // 30002: Einzelzahler Passiv -> 12 €
+        '30002;2;Passiv;Passivfrau;Lisa;Weg 2;88456 Ingoldingen;01.01.1980;;;;;;;;;;Passivfrau, Lisa;DE23100000001234567890;TESTDEDDXXX;MANDAT-30002;01.01.2020;0;0;0;;;;;;;',
+        // 30003: Passiv (EM) -> Ehrenmitglied -> 0 €
+        '30003;3;Passiv (EM);Ehrenmann;Karl;Weg 3;88456 Ingoldingen;01.01.1945;;;;;;;;;;Ehrenmann, Karl;DE50100000000000000001;TESTDEDDXXX;MANDAT-30003;01.01.2020;0;0;0;;;;;;;',
+        // 30004 + 30005 + 30006: Familie mit Aktiv-Zahler (20 €) + Passiv (Kind) U18 (0 €) + Kind U18 (0 €)
+        '30004;4;Aktiv;Familie;Vater;Weg 4;88456 Ingoldingen;01.01.1980;;;;;;;;;;Familie, Vater;DE93100000000000000003;TESTDEDDXXX;MANDAT-30004;01.01.2020;0;0;0;;;;;;;',
+        '30005;5;Passiv (Kind);Familie;Kind1;Weg 4;88456 Ingoldingen;01.01.2015;;;;;;;;;;Familie, Vater;;;;;30004;0;0;;;;;;;',
+        '30006;6;Kind;Familie;Kind2;Weg 4;88456 Ingoldingen;01.01.2017;;;;;;;;;;Familie, Vater;;;;;30004;0;0;;;;;;;',
+      ];
+
+      const members = parseMembersCSV([header, ...rows].join('\n'));
+      const result = processContributions(members);
+
+      expect(result.unassignedMembers.length).toBe(0);
+
+      const gAktiv = result.payerGroups.find(g => g.payerId === '30001');
+      expect(gAktiv?.totalAmount).toBe(25.0);
+
+      const gPassiv = result.payerGroups.find(g => g.payerId === '30002');
+      expect(gPassiv?.totalAmount).toBe(12.0);
+
+      const gEm = result.payerGroups.find(g => g.payerId === '30003');
+      expect(gEm?.totalAmount).toBe(0);
+      expect(gEm?.members[0].reason).toContain('Ehrenmitglied');
+
+      const gFam = result.payerGroups.find(g => g.payerId === '30004');
+      expect(gFam?.isFamily).toBe(true);
+      expect(gFam?.memberCount).toBe(3);
+      expect(gFam?.totalAmount).toBe(20.0);
+    });
+  });
+
+  describe('Namensbasierte Referenzen in Elternteil & Lebenspartner', () => {
+    it('löst Namen in Lebenspartner und Elternteil (auch "Nachname, Vorname") auf Mitgliedsnummern auf', () => {
+      const header =
+        'Mitgliedsnummer;Reihenfolge;Status;Nachname;Vorname;Straße & Nr;PLZ & Ort;Geburtsdatum;Telefonnummer;Handynummer;Email;Email (offiziell);Eintrittsdatum;Laufnummer(n);Funktion Vorstandschaft;Funktion im Verein;Sonstige Funktion;Kontoinhaber;IBAN;BIC;SEPA-Mandat;Unterschriftsdatum;Elternteil;Elternteil;Lebenspartner;Maskengruppe;Familienbeitrag (Zahler);Familienbeitrag;Dienstgruppe;Kommentar;Kommentar (App);Kommentar (Häs)';
+
+      const rows = [
+        // 40001: Vater (Zahler, Aktiv, 1975)
+        '40001;1;Aktiv;Mustermann;Max;Weg 1;88456 Ingoldingen;01.01.1975;;;;;;;;;;Mustermann, Max;DE89370400440532013000;TESTDEDDXXX;MANDAT-40001;01.01.2020;;;Erika Mustermann;;;;;;;',
+        // 40002: Mutter (Aktiv, >= 25, ohne eigene IBAN, Lebenspartner per "Nachname, Vorname")
+        '40002;2;Aktiv;Mustermann;Erika;Weg 1;88456 Ingoldingen;01.01.1978;;;;;;;;;;;;;;;;;Mustermann, Max;;;;;;;',
+        // 40003: Kind (Kind, 2014, Eltern per Name; trägt auch Namen des Vaters!)
+        '40003;3;Kind;Mustermann;Max;Weg 1;88456 Ingoldingen;01.01.2014;;;;;;;;;;;;;;;Max Mustermann;Erika Mustermann;;;;;;;;',
+        // 40004: Älteres Kind (Aktiv, 20 Jahre, 1. aktives Kind -> +10 €)
+        '40004;4;Aktiv;Mustermann;Lena;Weg 1;88456 Ingoldingen;01.01.2006;;;;;;;;;;;;;;;Mustermann, Erika;;;;;;;;;',
+      ];
+
+      const members = parseMembersCSV([header, ...rows].join('\n'));
+
+      expect(members.find(m => m.id === '40001')?.partner).toBe('40002');
+      expect(members.find(m => m.id === '40002')?.partner).toBe('40001');
+      expect(members.find(m => m.id === '40003')?.parent1).toBe('40001'); // Vater, nicht Sohn selbst
+      expect(members.find(m => m.id === '40003')?.parent2).toBe('40002');
+      expect(members.find(m => m.id === '40004')?.parent1).toBe('40002');
+
+      const result = processContributions(members);
+      expect(result.unassignedMembers.length).toBe(0);
+      expect(result.payerGroups.length).toBe(1);
+
+      const group = result.payerGroups[0];
+      expect(group.payerId).toBe('40001');
+      expect(group.isFamily).toBe(true);
+      expect(group.memberCount).toBe(4);
+      expect(group.warnings).toEqual([]);
+      // 20 € Sockel (40001) + 10 € aktiver Partner (40002) + 0 € Kind U18 (40003) + 10 € 1. aktives Kind U25 (40004) = 40 €
+      expect(group.totalAmount).toBe(40.0);
+    });
+
+    it('erzeugt weiterhin Stammdaten-Warnung bei unbekanntem Namen in Lebenspartner', () => {
+      const header =
+        'Mitgliedsnummer;Status;Nachname;Vorname;Geburtsdatum;Straße & Nr;IBAN;SEPA-Mandat;Unterschriftsdatum;Lebenspartner';
+      const rows = [
+        '40010;Aktiv;Test;Hans;01.01.1980;Weg 1;DE89370400440532013000;MANDAT-40010;01.01.2020;Unbekannte Person',
+      ];
+
+      const members = parseMembersCSV([header, ...rows].join('\n'));
+      const result = processContributions(members);
+      expect(result.payerGroups[0].warnings.some(w => w.includes('Unbekannte Person'))).toBe(true);
     });
   });
 });
