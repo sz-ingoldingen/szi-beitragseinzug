@@ -2676,6 +2676,59 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
       expect(processContributions([memberCode], customRules).payerGroups[0].totalAmount).toBe(12.0);
     });
   });
+
+  describe('SEPA-CSV-Export (BOM, Quoting & Bereinigung)', () => {
+    it('exportiert SEPA-CSV mit UTF-8-BOM, durchgängigen Anführungszeichen und bereinigter IBAN/BIC', () => {
+      const member = createMember({
+        id: '70001',
+        firstName: 'Max',
+        lastName: 'Mustermann',
+        fullName: 'Max Mustermann',
+        accountHolder: 'Mustermann, Max',
+        iban: 'de89 3704 0044\u00A00532 0130\u200B00',
+        bic: ' genodes1slg ',
+        sepaMandate: ' MANDAT-70001 ',
+        signatureDate: ' 01.01.2020 ',
+      });
+
+      const result = processContributions([member]);
+      const sepaCsv = generateSepaCsv(result.payerGroups, ' Mitgliedsbeitrag SZI ');
+
+      expect(sepaCsv.startsWith('\uFEFF')).toBe(true);
+
+      const lines = sepaCsv.slice(1).split(/\r?\n/);
+      expect(lines.length).toBe(2);
+      expect(lines[0]).toBe(
+        '"Kontoinhaber";"IBAN";"BIC";"Mandatsreferenz-Nummer";"Unterschriftsdatum";"Verwendungszweck";"Betrag"'
+      );
+      expect(lines[1]).toBe(
+        '"Mustermann, Max";"DE89370400440532013000";"GENODES1SLG";"MANDAT-70001";"01.01.2020";"Mitgliedsbeitrag SZI";"25,00"'
+      );
+    });
+
+    it('setzt bei leerer BIC sauber "" und schützt Kommas im Kontoinhaber', () => {
+      const member = createMember({
+        id: '70002',
+        firstName: 'Erika',
+        lastName: 'Musterfrau',
+        fullName: 'Erika Musterfrau',
+        accountHolder: 'Musterfrau, Erika',
+        iban: 'DE89370400440532013000',
+        bic: '',
+        sepaMandate: 'MANDAT-70002',
+        signatureDate: '15.05.2021',
+      });
+
+      const result = processContributions([member]);
+      const sepaCsv = generateSepaCsv(result.payerGroups);
+      const lines = sepaCsv.slice(1).split(/\r?\n/);
+
+      expect(lines[1]).toBe(
+        '"Musterfrau, Erika";"DE89370400440532013000";"";"MANDAT-70002";"15.05.2021";"Mitgliedsbeitrag Schalmeienzug Ingoldingen e.V";"25,00"'
+      );
+    });
+  });
 });
+
 
 

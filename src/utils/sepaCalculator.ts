@@ -347,6 +347,10 @@ export function isStandingOrderPayer(iban: string): boolean {
   return clean.includes('dauerauftrag');
 }
 
+function normalizeBankIdentifier(value: string): string {
+  return (value || '').replace(/[\s\u200B-\u200D\uFEFF]+/g, '').toUpperCase();
+}
+
 /**
  * Validiert eine IBAN per Modulo 97 (ISO 7064).
  * Deutsche IBANs müssen genau 22 Zeichen lang sein und mit DE beginnen.
@@ -354,7 +358,7 @@ export function isStandingOrderPayer(iban: string): boolean {
  */
 export function isValidIBAN(iban: string): boolean {
   if (!iban) return false;
-  const clean = iban.replace(/\s+/g, '').toUpperCase();
+  const clean = normalizeBankIdentifier(iban);
   if (isInvoicePayer(clean) || isStandingOrderPayer(clean)) return true;
 
   if (clean.length < 15 || clean.length > 34) return false;
@@ -637,8 +641,8 @@ export function parseMembersCSV(csvText: string, referenceDate: Date = getDefaul
     const accountHolder = getCol(r, 'Kontoinhaber', 21);
     const rawIban = getCol(r, 'IBAN', 22);
     const isSpecialIban = isInvoicePayer(rawIban) || isStandingOrderPayer(rawIban);
-    const iban = isSpecialIban ? rawIban.trim() : rawIban.replace(/\s+/g, '').toUpperCase();
-    const bic = getCol(r, 'BIC', 23).replace(/\s+/g, '').toUpperCase();
+    const iban = isSpecialIban ? rawIban.trim() : normalizeBankIdentifier(rawIban);
+    const bic = normalizeBankIdentifier(getCol(r, 'BIC', 23));
     const sepaMandate = getCol(r, 'SEPA-Mandat', 24);
     const signatureDate = getCol(r, 'Unterschriftsdatum', 25);
 
@@ -1245,7 +1249,8 @@ export function processContributions(
 }
 
 /**
- * Erzeugt die finale SEPA-CSV (7 Spalten).
+ * Erzeugt die finale SEPA-CSV (7 Spalten) mit UTF-8-BOM und durchgängigem Quoting
+ * (analog Volksbank-/Atruvia-CSV-Exportformat, schützt u. a. Kommas in "Nachname, Vorname").
  */
 export function generateSepaCsv(payerGroups: PayerGroup[], purpose = 'Mitgliedsbeitrag Schalmeienzug Ingoldingen e.V'): string {
   const headers = [
@@ -1258,24 +1263,29 @@ export function generateSepaCsv(payerGroups: PayerGroup[], purpose = 'Mitgliedsb
     'Betrag',
   ];
 
+  const cleanPurpose = (purpose || '').trim();
+
   const rows = payerGroups
     .filter(g => g.selectedForExport && g.totalAmount > 0 && !g.isInvoice && !g.isStandingOrder)
     .map(g => [
-      g.payerName,
-      g.iban,
-      g.bic,
-      g.mandate,
-      g.signatureDate,
-      purpose,
+      (g.payerName || '').trim(),
+      normalizeBankIdentifier(g.iban),
+      normalizeBankIdentifier(g.bic),
+      (g.mandate || '').trim(),
+      (g.signatureDate || '').trim(),
+      cleanPurpose,
       g.totalAmount.toFixed(2).replace('.', ','),
     ]);
 
-  return Papa.unparse({
+  const csvBody = Papa.unparse({
     fields: headers,
     data: rows,
   }, {
     delimiter: ';',
+    quotes: true,
   });
+
+  return `\uFEFF${csvBody}`;
 }
 
 /**

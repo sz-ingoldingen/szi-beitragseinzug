@@ -387,28 +387,27 @@ export default function App(): React.JSX.Element {
     };
   }, [payerGroupsState, unassignedMembersState]);
 
-  const handleDownloadSepa = () => {
-    const csvStr = generateSepaCsv(payerGroupsState, purpose);
-    const blob = new Blob([csvStr], { type: 'text/csv;charset=utf-8;' });
+  const downloadCsvFile = (csvContent: string, downloadName: string) => {
+    const contentWithBom = csvContent.startsWith('\uFEFF') ? csvContent : `\uFEFF${csvContent}`;
+    const blob = new Blob([contentWithBom], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `SEPA_Lastschriften_SZI_${new Date().getFullYear()}.csv`);
+    link.setAttribute('download', downloadName);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  };
+
+  const handleDownloadSepa = () => {
+    const csvStr = generateSepaCsv(payerGroupsState, purpose);
+    downloadCsvFile(csvStr, `SEPA_Lastschriften_SZI_${new Date().getFullYear()}.csv`);
   };
 
   const handleDownloadAudit = () => {
     const csvStr = generateAuditCsv(payerGroupsState, unassignedMembersState, inactiveMembersState);
-    const blob = new Blob([csvStr], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `SZI_Beitragsberechnung_Detail_${new Date().getFullYear()}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadCsvFile(csvStr, `SZI_Beitragsberechnung_Detail_${new Date().getFullYear()}.csv`);
   };
 
   const handleDownloadComparisonAudit = () => {
@@ -421,14 +420,7 @@ export default function App(): React.JSX.Element {
       activeRuleSet.name,
       baselineRuleSet.name
     );
-    const blob = new Blob([csvStr], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `SZI_Beitragsvergleich_${new Date().getFullYear()}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadCsvFile(csvStr, `SZI_Beitragsvergleich_${new Date().getFullYear()}.csv`);
   };
 
   const invoicePayers = useMemo(() => {
