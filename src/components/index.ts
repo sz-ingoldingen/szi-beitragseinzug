@@ -11,3 +11,4 @@ export { RuleManager } from './RuleManager.tsx';
 export { GitHubPublishModal } from './GitHubPublishModal.tsx';
 export { InvoiceDocument } from './InvoiceDocument.tsx';
 export { InvoiceModal } from './InvoiceModal.tsx';
+export { SepaExportModal } from './SepaExportModal.tsx';

@@ -13,6 +13,8 @@ import {
   isInvoicePayer,
   isStandingOrderPayer,
   isValidIBAN,
+  isValidCreditorId,
+  formatDateToGerman,
   Member,
   matchesStatusFilter,
   matchesValidityFilter,
@@ -2677,36 +2679,52 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
     });
   });
 
-  describe('SEPA-CSV-Export (BOM, Quoting & Bereinigung)', () => {
-    it('exportiert SEPA-CSV mit UTF-8-BOM, durchgängigen Anführungszeichen und bereinigter IBAN/BIC', () => {
+  describe('SEPA-CSV-Export (Volksbank 20-Spalten-Format & Kompakt-Legacy)', () => {
+    it('validiert Gläubiger-IDs per MOD-97 und formatiert Daten ins deutsche Format', () => {
+      expect(isValidCreditorId('DE98ZZZ09999999999')).toBe(true);
+      expect(isValidCreditorId('de98 zzz 0999 9999 999')).toBe(true);
+      expect(isValidCreditorId('DE99ZZZ09999999999')).toBe(false);
+      expect(isValidCreditorId('DE98ZZZ0999')).toBe(false);
+
+      expect(formatDateToGerman('2020-01-05')).toBe('05.01.2020');
+      expect(formatDateToGerman('5.1.2020')).toBe('05.01.2020');
+      expect(formatDateToGerman('15.05.2021')).toBe('15.05.2021');
+      expect(formatDateToGerman('')).toBe('');
+    });
+
+    it('erzeugt standardmäßig das 20-Spalten-Volksbank-Format (Lastschriftvorlagen) mit UTF-8-BOM', () => {
       const member = createMember({
         id: '70001',
         firstName: 'Max',
         lastName: 'Mustermann',
         fullName: 'Max Mustermann',
-        accountHolder: 'Mustermann, Max',
+        accountHolder: 'Max Mustermann',
         iban: 'de89 3704 0044\u00A00532 0130\u200B00',
-        bic: ' genodes1slg ',
+        bic: ' ulmvde66xxx ',
         sepaMandate: ' MANDAT-70001 ',
-        signatureDate: ' 01.01.2020 ',
+        signatureDate: '2020-01-05',
       });
 
       const result = processContributions([member]);
-      const sepaCsv = generateSepaCsv(result.payerGroups, ' Mitgliedsbeitrag SZI ');
+      const sepaCsv = generateSepaCsv(result.payerGroups, ' Mitgliedsbeitrag SZI ', {
+        creditorIban: 'de98 6545 0070 0000 0000 00',
+        creditorId: 'de98 zzz 0999 9999 999',
+        templateNamePattern: 'Mitgliederbeiträge',
+      });
 
       expect(sepaCsv.startsWith('\uFEFF')).toBe(true);
 
-      const lines = sepaCsv.slice(1).split(/\r?\n/);
+      const lines = sepaCsv.slice(1).split('\n');
       expect(lines.length).toBe(2);
       expect(lines[0]).toBe(
-        '"Kontoinhaber";"IBAN";"BIC";"Mandatsreferenz-Nummer";"Unterschriftsdatum";"Verwendungszweck";"Betrag"'
+        'Vorlagenbezeichnung;IBAN des Zahlungsempfängers;IBAN des Zahlungspflichtigen;BIC;Kreditinstitut;Zahlungspflichtiger;Strasse;Hausnummer;PLZ;Stadt;Land;Länderkennzeichen;Betrag;Verwendungszweck;LastschriftArt;Mandatsart;Mandatsreferenz;Gläubiger-ID;unterschrieben am;Abweichender Zahlungsempfänger'
       );
       expect(lines[1]).toBe(
-        '"Mustermann, Max";"DE89370400440532013000";"GENODES1SLG";"MANDAT-70001";"01.01.2020";"Mitgliedsbeitrag SZI";"25,00"'
+        'Mitgliederbeiträge;DE98654500700000000000;DE89370400440532013000;ULMVDE66XXX;;Max Mustermann;;;;;;;25,00;Mitgliedsbeitrag SZI;;;MANDAT-70001;DE98ZZZ09999999999;05.01.2020;'
       );
     });
 
-    it('setzt bei leerer BIC sauber "" und schützt Kommas im Kontoinhaber', () => {
+    it('unterstützt Platzhalter in Vorlagenbezeichnung sowie LastschriftArt und Mandatsart', () => {
       const member = createMember({
         id: '70002',
         firstName: 'Erika',
@@ -2720,11 +2738,44 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
       });
 
       const result = processContributions([member]);
-      const sepaCsv = generateSepaCsv(result.payerGroups);
-      const lines = sepaCsv.slice(1).split(/\r?\n/);
+      const sepaCsv = generateSepaCsv(result.payerGroups, 'Beitrag 2026', {
+        creditorIban: 'DE98654500700000000000',
+        creditorId: 'DE98ZZZ09999999999',
+        templateNamePattern: 'Beitrag - {name} ({id})',
+        directDebitType: 'Basis-Lastschrift',
+        mandateType: 'wiederholend',
+      });
 
+      const lines = sepaCsv.slice(1).split('\n');
       expect(lines[1]).toBe(
-        '"Musterfrau, Erika";"DE89370400440532013000";"";"MANDAT-70002";"15.05.2021";"Mitgliedsbeitrag Schalmeienzug Ingoldingen e.V";"25,00"'
+        'Beitrag - Musterfrau, Erika (70002);DE98654500700000000000;DE89370400440532013000;;;' +
+          'Musterfrau, Erika;;;;;;;25,00;Beitrag 2026;Basis-Lastschrift;wiederholend;MANDAT-70002;DE98ZZZ09999999999;15.05.2021;'
+      );
+    });
+
+    it('unterstützt weiterhin das 7-Spalten-Kompaktformat (Legacy) mit durchgängigen Anführungszeichen', () => {
+      const member = createMember({
+        id: '70003',
+        firstName: 'Erika',
+        lastName: 'Musterfrau',
+        fullName: 'Erika Musterfrau',
+        accountHolder: 'Musterfrau, Erika',
+        iban: 'DE89370400440532013000',
+        bic: '',
+        sepaMandate: 'MANDAT-70003',
+        signatureDate: '15.05.2021',
+      });
+
+      const result = processContributions([member]);
+      const sepaCsv = generateSepaCsv(result.payerGroups, undefined, { format: 'compact' });
+
+      expect(sepaCsv.startsWith('\uFEFF')).toBe(true);
+      const lines = sepaCsv.slice(1).split(/\r?\n/);
+      expect(lines[0]).toBe(
+        '"Kontoinhaber";"IBAN";"BIC";"Mandatsreferenz-Nummer";"Unterschriftsdatum";"Verwendungszweck";"Betrag"'
+      );
+      expect(lines[1]).toBe(
+        '"Musterfrau, Erika";"DE89370400440532013000";"";"MANDAT-70003";"15.05.2021";"Mitgliedsbeitrag Schalmeienzug Ingoldingen e.V";"25,00"'
       );
     });
   });

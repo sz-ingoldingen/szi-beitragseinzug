@@ -13,7 +13,7 @@ import {
   CreditCard,
   UserCheck,
 } from 'lucide-react';
-import { PayerGroup, isValidIBAN } from '../utils/sepaCalculator';
+import { PayerGroup, isValidIBAN, isValidCreditorId } from '../utils/sepaCalculator';
 import {
   ClubInvoiceSettings,
   DEFAULT_CLUB_INVOICE_SETTINGS,
@@ -32,6 +32,8 @@ interface InvoiceModalProps {
   onClose: () => void;
   invoicePayers: PayerGroup[];
   initialPayerId?: string | null;
+  clubSettings?: ClubInvoiceSettings;
+  onSaveClubSettings?: (settings: ClubInvoiceSettings) => void;
 }
 
 export function InvoiceModal({
@@ -39,11 +41,28 @@ export function InvoiceModal({
   onClose,
   invoicePayers,
   initialPayerId,
+  clubSettings,
+  onSaveClubSettings,
 }: InvoiceModalProps): React.JSX.Element | null {
   const [activeTab, setActiveTab] = useState<'preview' | 'settings'>('preview');
-  const [settings, setSettings] = useState<ClubInvoiceSettings>(() => loadClubInvoiceSettings());
+  const [settings, setSettings] = useState<ClubInvoiceSettings>(() => clubSettings ?? loadClubInvoiceSettings());
   const [tempSettings, setTempSettings] = useState<ClubInvoiceSettings>(settings);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string>('');
+
+  useEffect(() => {
+    if (clubSettings) {
+      setSettings(clubSettings);
+      setTempSettings(clubSettings);
+    }
+  }, [clubSettings]);
+
+  useEffect(() => {
+    if (isOpen) {
+      const latest = clubSettings ?? loadClubInvoiceSettings();
+      setSettings(latest);
+      setTempSettings(latest);
+    }
+  }, [isOpen, clubSettings]);
 
   // Ausgewählter Rechnungszahler
   const [selectedPayerId, setSelectedPayerId] = useState<string>(() => {
@@ -126,6 +145,7 @@ export function InvoiceModal({
   const handleSaveSettings = () => {
     saveClubInvoiceSettings(tempSettings);
     setSettings(tempSettings);
+    onSaveClubSettings?.(tempSettings);
     setSaveSuccessMsg('Einstellungen erfolgreich gespeichert.');
     setTimeout(() => setSaveSuccessMsg(''), 3000);
   };
@@ -133,9 +153,11 @@ export function InvoiceModal({
   // Einstellungen zurücksetzen
   const handleResetSettings = () => {
     if (window.confirm('Möchten Sie die Rechnungseinstellungen wirklich auf den Auslieferungsstandard zurücksetzen?')) {
-      setTempSettings({ ...DEFAULT_CLUB_INVOICE_SETTINGS });
-      saveClubInvoiceSettings(DEFAULT_CLUB_INVOICE_SETTINGS);
-      setSettings({ ...DEFAULT_CLUB_INVOICE_SETTINGS });
+      const defaults = { ...DEFAULT_CLUB_INVOICE_SETTINGS };
+      setTempSettings(defaults);
+      saveClubInvoiceSettings(defaults);
+      setSettings(defaults);
+      onSaveClubSettings?.(defaults);
       setSaveSuccessMsg('Auf Standard zurückgesetzt.');
       setTimeout(() => setSaveSuccessMsg(''), 3000);
     }
@@ -627,6 +649,40 @@ export function InvoiceModal({
                             className="w-full text-xs p-2 border border-stone-300 rounded-lg bg-white"
                           />
                         </div>
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-[11px] font-semibold text-stone-700">
+                            SEPA-Gläubiger-ID:
+                          </label>
+                          {tempSettings.creditorId && (
+                            isValidCreditorId(tempSettings.creditorId) ? (
+                              <span className="text-[10px] text-emerald-700 font-semibold flex items-center gap-1">
+                                <CheckCircle className="w-3 h-3 text-emerald-600" />
+                                Gültig (MOD-97)
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-rose-600 font-semibold flex items-center gap-1">
+                                <AlertTriangle className="w-3 h-3 text-rose-500" />
+                                Format/Prüfziffer ungültig
+                              </span>
+                            )
+                          )}
+                        </div>
+                        <input
+                          type="text"
+                          value={tempSettings.creditorId}
+                          onChange={e =>
+                            setTempSettings({ ...tempSettings, creditorId: e.target.value })
+                          }
+                          placeholder="DE..."
+                          className={`w-full text-xs p-2 border rounded-lg font-mono bg-white ${
+                            tempSettings.creditorId && !isValidCreditorId(tempSettings.creditorId)
+                              ? 'border-rose-400 focus:ring-rose-400'
+                              : 'border-stone-300'
+                          }`}
+                        />
                       </div>
 
                       <div>

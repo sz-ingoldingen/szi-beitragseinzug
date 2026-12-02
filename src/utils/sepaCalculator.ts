@@ -347,8 +347,28 @@ export function isStandingOrderPayer(iban: string): boolean {
   return clean.includes('dauerauftrag');
 }
 
-function normalizeBankIdentifier(value: string): string {
+/**
+ * Normalisiert IBAN, BIC oder Gläubiger-ID (entfernt Leer- und unsichtbare Steuerzeichen, Großbuchstaben).
+ */
+export function normalizeBankIdentifier(value: string): string {
   return (value || '').replace(/[\s\u200B-\u200D\uFEFF]+/g, '').toUpperCase();
+}
+
+function computeMod97(alphanumeric: string): number {
+  const digits = alphanumeric
+    .split('')
+    .map(ch => {
+      const code = ch.charCodeAt(0);
+      return code >= 65 && code <= 90 ? (code - 55).toString() : ch;
+    })
+    .join('');
+
+  let remainder = 0;
+  for (let i = 0; i < digits.length; i += 7) {
+    const chunk = remainder.toString() + digits.substring(i, i + 7);
+    remainder = parseInt(chunk, 10) % 97;
+  }
+  return remainder;
 }
 
 /**
@@ -363,22 +383,27 @@ export function isValidIBAN(iban: string): boolean {
 
   if (clean.length < 15 || clean.length > 34) return false;
   if (clean.startsWith('DE') && clean.length !== 22) return false;
+  if (!/^[A-Z]{2}[0-9]{2}[A-Z0-9]+$/.test(clean)) return false;
 
   const rearranged = clean.slice(4) + clean.slice(0, 4);
-  const digits = rearranged
-    .split('')
-    .map(ch => {
-      const code = ch.charCodeAt(0);
-      return code >= 65 && code <= 90 ? (code - 55).toString() : ch;
-    })
-    .join('');
+  return computeMod97(rearranged) === 1;
+}
 
-  let remainder = 0;
-  for (let i = 0; i < digits.length; i += 7) {
-    const chunk = remainder.toString() + digits.substring(i, i + 7);
-    remainder = parseInt(chunk, 10) % 97;
-  }
-  return remainder === 1;
+/**
+ * Validiert eine SEPA-Gläubiger-Identifikationsnummer (Creditor Identifier) gemäß ISO 13616 / MOD-97.
+ * Deutsche Gläubiger-IDs sind exakt 18 Zeichen lang (DE + 2 Prüfziffern + 3 Zeichen Geschäftsbereich + 11 Ziffern).
+ */
+export function isValidCreditorId(creditorId: string): boolean {
+  if (!creditorId) return false;
+  const clean = normalizeBankIdentifier(creditorId);
+  if (clean.length < 8 || clean.length > 35) return false;
+  if (!/^[A-Z]{2}[0-9]{2}[A-Z0-9]{3}[A-Z0-9]+$/.test(clean)) return false;
+  if (clean.startsWith('DE') && !/^DE[0-9]{2}[A-Z0-9]{3}[0-9]{11}$/.test(clean)) return false;
+
+  // Geschäftsbereichskennzeichen (Position 4..6, z. B. ZZZ) bleibt bei der MOD-97-Prüfziffer außen vor
+  const withoutBusinessCode = clean.slice(0, 4) + clean.slice(7);
+  const rearranged = withoutBusinessCode.slice(4) + withoutBusinessCode.slice(0, 4);
+  return computeMod97(rearranged) === 1;
 }
 
 /**
@@ -1248,41 +1273,170 @@ export function processContributions(
   };
 }
 
+export type SepaCsvFormat = 'volksbank' | 'compact';
+
+export interface SepaCsvOptions {
+  /** Exportformat: 'volksbank' (20 Spalten Lastschriftvorlagen, Standard) oder 'compact' (7 Spalten) */
+  format?: SepaCsvFormat;
+  /** IBAN des Zahlungsempfängers (Vereins-IBAN) */
+  creditorIban?: string;
+  /** SEPA-Gläubiger-Identifikationsnummer des Vereins */
+  creditorId?: string;
+  /** Vorlagenbezeichnung-Muster (unterstützt {name} und {id}, z. B. "{name}" oder "Mitgliederbeiträge") */
+  templateNamePattern?: string;
+  /** Optionales Feld LastschriftArt (z. B. "" oder "Basis-Lastschrift") */
+  directDebitType?: string;
+  /** Optionales Feld Mandatsart (z. B. "" oder "wiederholend") */
+  mandateType?: string;
+}
+
+function sanitizeCsvText(value: string): string {
+  return (value || '').replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+}
+
 /**
- * Erzeugt die finale SEPA-CSV (7 Spalten) mit UTF-8-BOM und durchgängigem Quoting
- * (analog Volksbank-/Atruvia-CSV-Exportformat, schützt u. a. Kommas in "Nachname, Vorname").
+ * Formatiert ein Datum ins deutsche TT.MM.JJJJ-Format (z. B. aus YYYY-MM-DD oder D.M.YYYY).
  */
-export function generateSepaCsv(payerGroups: PayerGroup[], purpose = 'Mitgliedsbeitrag Schalmeienzug Ingoldingen e.V'): string {
-  const headers = [
-    'Kontoinhaber',
-    'IBAN',
-    'BIC',
-    'Mandatsreferenz-Nummer',
-    'Unterschriftsdatum',
-    'Verwendungszweck',
-    'Betrag',
-  ];
+export function formatDateToGerman(dateStr: string): string {
+  const clean = (dateStr || '').trim();
+  if (!clean) return '';
 
-  const cleanPurpose = (purpose || '').trim();
+  const isoMatch = clean.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (isoMatch) {
+    const [, year, month, day] = isoMatch;
+    return `${day.padStart(2, '0')}.${month.padStart(2, '0')}.${year}`;
+  }
 
-  const rows = payerGroups
-    .filter(g => g.selectedForExport && g.totalAmount > 0 && !g.isInvoice && !g.isStandingOrder)
-    .map(g => [
-      (g.payerName || '').trim(),
+  const deMatch = clean.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+  if (deMatch) {
+    const [, day, month, year] = deMatch;
+    return `${day.padStart(2, '0')}.${month.padStart(2, '0')}.${year}`;
+  }
+
+  return clean;
+}
+
+function formatTemplateName(pattern: string, group: PayerGroup): string {
+  const payerName = sanitizeCsvText(group.payerName);
+  const rawPattern = sanitizeCsvText(pattern);
+  if (!rawPattern) return payerName;
+
+  const resolved = rawPattern
+    .replace(/\{name\}/gi, payerName)
+    .replace(/\{id\}/gi, sanitizeCsvText(group.payerId))
+    .trim();
+
+  return resolved || payerName;
+}
+
+/**
+ * Erzeugt die finale SEPA-CSV.
+ * - Standard ('volksbank'): 20-Spalten-Format für VR-OnlineBanking / Atruvia Lastschriftvorlagen
+ *   (UTF-8-BOM, Semikolon-getrennt, kompatibel mit Lastschriftvorlagen_*.csv).
+ * - Optional ('compact'): 7-Spalten-Kompaktformat (UTF-8-BOM, durchgängiges Quoting).
+ */
+export function generateSepaCsv(
+  payerGroups: PayerGroup[],
+  purpose = 'Mitgliedsbeitrag Schalmeienzug Ingoldingen e.V',
+  options: SepaCsvOptions = {}
+): string {
+  const format: SepaCsvFormat = options.format ?? 'volksbank';
+  const cleanPurpose = sanitizeCsvText(purpose);
+  const exportableGroups = payerGroups.filter(
+    g => g.selectedForExport && g.totalAmount > 0 && !g.isInvoice && !g.isStandingOrder
+  );
+
+  if (format === 'compact') {
+    const headers = [
+      'Kontoinhaber',
+      'IBAN',
+      'BIC',
+      'Mandatsreferenz-Nummer',
+      'Unterschriftsdatum',
+      'Verwendungszweck',
+      'Betrag',
+    ];
+
+    const rows = exportableGroups.map(g => [
+      sanitizeCsvText(g.payerName),
       normalizeBankIdentifier(g.iban),
       normalizeBankIdentifier(g.bic),
-      (g.mandate || '').trim(),
-      (g.signatureDate || '').trim(),
+      sanitizeCsvText(g.mandate),
+      formatDateToGerman(g.signatureDate),
       cleanPurpose,
       g.totalAmount.toFixed(2).replace('.', ','),
     ]);
+
+    const csvBody = Papa.unparse({
+      fields: headers,
+      data: rows,
+    }, {
+      delimiter: ';',
+      quotes: true,
+    });
+
+    return `\uFEFF${csvBody}`;
+  }
+
+  const headers = [
+    'Vorlagenbezeichnung',
+    'IBAN des Zahlungsempfängers',
+    'IBAN des Zahlungspflichtigen',
+    'BIC',
+    'Kreditinstitut',
+    'Zahlungspflichtiger',
+    'Strasse',
+    'Hausnummer',
+    'PLZ',
+    'Stadt',
+    'Land',
+    'Länderkennzeichen',
+    'Betrag',
+    'Verwendungszweck',
+    'LastschriftArt',
+    'Mandatsart',
+    'Mandatsreferenz',
+    'Gläubiger-ID',
+    'unterschrieben am',
+    'Abweichender Zahlungsempfänger',
+  ];
+
+  const creditorIban = normalizeBankIdentifier(options.creditorIban || '');
+  const creditorId = normalizeBankIdentifier(options.creditorId || '');
+  const templatePattern = options.templateNamePattern ?? '{name}';
+  const directDebitType = sanitizeCsvText(options.directDebitType || '');
+  const mandateType = sanitizeCsvText(options.mandateType || '');
+
+  const rows = exportableGroups.map(g => [
+    formatTemplateName(templatePattern, g),
+    creditorIban,
+    normalizeBankIdentifier(g.iban),
+    normalizeBankIdentifier(g.bic),
+    '',
+    sanitizeCsvText(g.payerName),
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+    g.totalAmount.toFixed(2).replace('.', ','),
+    cleanPurpose,
+    directDebitType,
+    mandateType,
+    sanitizeCsvText(g.mandate),
+    creditorId,
+    formatDateToGerman(g.signatureDate),
+    '',
+  ]);
 
   const csvBody = Papa.unparse({
     fields: headers,
     data: rows,
   }, {
     delimiter: ';',
-    quotes: true,
+    quotes: false,
+    newline: '\n',
   });
 
   return `\uFEFF${csvBody}`;

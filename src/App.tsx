@@ -2,7 +2,6 @@ import React, { useState, useMemo, useEffect } from 'react';
 import {
   parseMembersCSV,
   processContributions,
-  generateSepaCsv,
   generateAuditCsv,
   Member,
   PayerGroup,
@@ -14,6 +13,16 @@ import {
   matchesValidityFilter,
   filterPayerGroup,
 } from './utils/sepaCalculator.ts';
+import { ClubInvoiceSettings } from './types/invoice.ts';
+import {
+  loadClubInvoiceSettings,
+  saveClubInvoiceSettings,
+} from './utils/invoiceStorage.ts';
+import {
+  SepaCsvExportSettings,
+  loadSepaExportSettings,
+  saveSepaExportSettings,
+} from './utils/sepaExportStorage.ts';
 import { FeeRuleSet, DEFAULT_SZI_RULES, feeRuleSetSchema } from './types/rules.ts';
 import {
   compareContributionResults,
@@ -46,6 +55,7 @@ import {
   RuleEditorModal,
   GitHubPublishModal,
   InvoiceModal,
+  SepaExportModal,
 } from './components/index.ts';
 
 export default function App(): React.JSX.Element {
@@ -87,6 +97,11 @@ export default function App(): React.JSX.Element {
   const [isGitHubPublishOpen, setIsGitHubPublishOpen] = useState<boolean>(false);
   const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState<boolean>(false);
   const [selectedInvoicePayerId, setSelectedInvoicePayerId] = useState<string | null>(null);
+  const [isSepaExportModalOpen, setIsSepaExportModalOpen] = useState<boolean>(false);
+  const [clubSettings, setClubSettings] = useState<ClubInvoiceSettings>(() => loadClubInvoiceSettings());
+  const [sepaExportSettings, setSepaExportSettings] = useState<SepaCsvExportSettings>(() =>
+    loadSepaExportSettings()
+  );
 
   // Lade beim Start den offiziellen Regelwerks-Katalog vom Server / GitHub
   useEffect(() => {
@@ -400,9 +415,18 @@ export default function App(): React.JSX.Element {
     setTimeout(() => URL.revokeObjectURL(url), 0);
   };
 
+  const handleSaveClubSettings = (updated: ClubInvoiceSettings) => {
+    saveClubInvoiceSettings(updated);
+    setClubSettings(updated);
+  };
+
+  const handleSaveSepaExportSettings = (updated: SepaCsvExportSettings) => {
+    saveSepaExportSettings(updated);
+    setSepaExportSettings(updated);
+  };
+
   const handleDownloadSepa = () => {
-    const csvStr = generateSepaCsv(payerGroupsState, purpose);
-    downloadCsvFile(csvStr, `SEPA_Lastschriften_SZI_${new Date().getFullYear()}.csv`);
+    setIsSepaExportModalOpen(true);
   };
 
   const handleDownloadAudit = () => {
@@ -607,6 +631,22 @@ export default function App(): React.JSX.Element {
         onClose={handleCloseInvoices}
         invoicePayers={invoicePayers}
         initialPayerId={selectedInvoicePayerId}
+        clubSettings={clubSettings}
+        onSaveClubSettings={handleSaveClubSettings}
+      />
+
+      {/* SEPA-Lastschriften CSV-Export Dialog (Volksbank / Atruvia) */}
+      <SepaExportModal
+        isOpen={isSepaExportModalOpen}
+        onClose={() => setIsSepaExportModalOpen(false)}
+        payerGroups={payerGroupsState}
+        purpose={purpose}
+        onPurposeChange={setPurpose}
+        clubSettings={clubSettings}
+        onSaveClubSettings={handleSaveClubSettings}
+        exportSettings={sepaExportSettings}
+        onSaveExportSettings={handleSaveSepaExportSettings}
+        onDownloadCsv={downloadCsvFile}
       />
     </div>
   );
