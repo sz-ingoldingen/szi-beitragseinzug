@@ -44,6 +44,7 @@ import {
 import { SAMPLE_CSV } from './utils/sampleData.ts';
 import {
   Header,
+  AppArea,
   UploadCard,
   KpiCards,
   FilterBar,
@@ -56,9 +57,24 @@ import {
   GitHubPublishModal,
   InvoiceModal,
   SepaExportModal,
+  DonationsWorkspace,
+  WaiverLinkPage,
 } from './components/index.ts';
 
+function extractWaiverTokenFromHash(hash: string): string | null {
+  const clean = (hash || '').trim();
+  if (!clean.startsWith('#erklaerung')) return null;
+  const queryIdx = clean.indexOf('?');
+  if (queryIdx === -1) return '';
+  const params = new URLSearchParams(clean.slice(queryIdx + 1));
+  return params.get('d') || '';
+}
+
 export default function App(): React.JSX.Element {
+  const [waiverToken, setWaiverToken] = useState<string | null>(() =>
+    typeof window !== 'undefined' ? extractWaiverTokenFromHash(window.location.hash) : null
+  );
+  const [activeArea, setActiveArea] = useState<AppArea>('sepa');
   const [, setCsvContent] = useState<string>('');
   const [fileName, setFileName] = useState<string>('');
   const [rawMembers, setRawMembers] = useState<Member[]>([]);
@@ -461,13 +477,42 @@ export default function App(): React.JSX.Element {
     setSelectedInvoicePayerId(null);
   };
 
+  // Lausche auf Hash-Änderungen für den DB-freien Erklärungs-Link (#erklaerung?d=...)
+  useEffect(() => {
+    const onHashChange = () => {
+      setWaiverToken(extractWaiverTokenFromHash(window.location.hash));
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  if (waiverToken !== null) {
+    return (
+      <WaiverLinkPage
+        key={waiverToken}
+        token={waiverToken}
+        onExitToApp={() => {
+          window.location.hash = '';
+          setWaiverToken(null);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#FAF9FB] text-[#261420] pb-24">
       {/* Header mit authentischen Vereinsfarben */}
-      <Header />
+      <Header activeArea={activeArea} onSelectArea={setActiveArea} />
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
-        {payerGroupsState.length === 0 ? (
+        {activeArea === 'donations' ? (
+          <DonationsWorkspace
+            clubSettings={clubSettings}
+            onSaveClubSettings={handleSaveClubSettings}
+            rawMembers={rawMembers}
+            onDownloadCsv={downloadCsvFile}
+          />
+        ) : payerGroupsState.length === 0 ? (
           <>
             {/* Regelwerk-Steuerung auch vor dem CSV-Import zugänglich */}
             <RuleManager

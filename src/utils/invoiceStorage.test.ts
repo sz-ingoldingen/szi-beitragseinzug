@@ -34,10 +34,20 @@ describe('invoiceStorage & Invoice Helpers', () => {
     vi.restoreAllMocks();
   });
 
-  it('lädt Standardeinstellungen, wenn LocalStorage leer ist', () => {
+  it('lädt Standardeinstellungen, wenn LocalStorage leer ist oder ungültige Feldtypen enthält', () => {
     const settings = loadClubInvoiceSettings();
     expect(settings.clubName).toBe(DEFAULT_CLUB_INVOICE_SETTINGS.clubName);
     expect(settings.defaultPaymentTermDays).toBe(14);
+
+    mockStore['szi_club_invoice_settings_v1'] = JSON.stringify({
+      clubName: null,
+      defaultPaymentTermDays: 'ungueltig',
+      taxOfficeName: 'Finanzamt Test',
+    });
+    const sanitized = loadClubInvoiceSettings();
+    expect(sanitized.clubName).toBe(DEFAULT_CLUB_INVOICE_SETTINGS.clubName);
+    expect(sanitized.defaultPaymentTermDays).toBe(14);
+    expect(sanitized.taxOfficeName).toBe('Finanzamt Test');
   });
 
   it('speichert und lädt angepasste Einstellungen', () => {

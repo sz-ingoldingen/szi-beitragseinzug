@@ -1,8 +1,36 @@
 import QRCode from 'qrcode';
-import { ClubInvoiceSettings, DEFAULT_CLUB_INVOICE_SETTINGS, InvoiceDocumentData, InvoiceItem } from '../types/invoice';
+import {
+  ClubInvoiceSettings,
+  DEFAULT_CLUB_INVOICE_SETTINGS,
+  InvoiceDocumentData,
+  InvoiceItem,
+  clubInvoiceSettingsSchema,
+} from '../types/invoice';
 import { PayerGroup } from './sepaCalculator';
 
 const INVOICE_SETTINGS_STORAGE_KEY = 'szi_club_invoice_settings_v1';
+
+/**
+ * Stellt sicher, dass geladene Einstellungen nur gültige Feldtypen enthalten (Fallback pro Feld auf Standard).
+ */
+export function sanitizeClubInvoiceSettings(raw: unknown): ClubInvoiceSettings {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_CLUB_INVOICE_SETTINGS };
+  }
+  const source = raw as Record<string, unknown>;
+  const result: Record<string, unknown> = { ...DEFAULT_CLUB_INVOICE_SETTINGS };
+  const shape = clubInvoiceSettingsSchema.shape;
+
+  for (const key of Object.keys(shape) as Array<keyof ClubInvoiceSettings>) {
+    if (key in source && source[key] !== undefined) {
+      const parsedField = shape[key].safeParse(source[key]);
+      if (parsedField.success) {
+        result[key] = parsedField.data;
+      }
+    }
+  }
+  return result as unknown as ClubInvoiceSettings;
+}
 
 /**
  * Lädt die gespeicherten Rechnungs- und Vereinsstammdaten aus dem LocalStorage
@@ -16,22 +44,17 @@ export function loadClubInvoiceSettings(): ClubInvoiceSettings {
     const raw = window.localStorage.getItem(INVOICE_SETTINGS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_CLUB_INVOICE_SETTINGS };
     const parsed = JSON.parse(raw);
+    const sanitized = sanitizeClubInvoiceSettings(parsed);
     // Falls noch die alte ungültige Test-IBAN DE44 gespeichert war, automatisch auf DE98 migrieren
-    if (parsed.iban && parsed.iban.replace(/\s+/g, '') === 'DE44654500700000000000') {
-      parsed.iban = DEFAULT_CLUB_INVOICE_SETTINGS.iban;
+    if (sanitized.iban && sanitized.iban.replace(/\s+/g, '') === 'DE44654500700000000000') {
+      sanitized.iban = DEFAULT_CLUB_INVOICE_SETTINGS.iban;
       try {
-        window.localStorage.setItem(
-          INVOICE_SETTINGS_STORAGE_KEY,
-          JSON.stringify({ ...DEFAULT_CLUB_INVOICE_SETTINGS, ...parsed })
-        );
+        window.localStorage.setItem(INVOICE_SETTINGS_STORAGE_KEY, JSON.stringify(sanitized));
       } catch {
         // Ignorieren falls localStorage schreibgeschützt ist
       }
     }
-    return {
-      ...DEFAULT_CLUB_INVOICE_SETTINGS,
-      ...parsed,
-    };
+    return sanitized;
   } catch (err) {
     console.error('[invoiceStorage] Fehler beim Laden der Rechnungseinstellungen:', err);
     return { ...DEFAULT_CLUB_INVOICE_SETTINGS };

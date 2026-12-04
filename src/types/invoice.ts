@@ -1,3 +1,7 @@
+import { z } from 'zod';
+
+export type TaxExemptionType = 'freistellung' | 'feststellung_60a';
+
 export interface ClubInvoiceSettings {
   clubName: string;
   department: string;
@@ -21,7 +25,53 @@ export interface ClubInvoiceSettings {
   introText: string;
   outroText: string;
   logoUrl: string;
+  // Erweiterte Angaben für amtliche Zuwendungsbestätigungen & Verzichtserklärungen
+  taxOfficeName: string;
+  taxOfficeNumber: string;
+  taxExemptionType: TaxExemptionType;
+  taxExemptionDate: string;
+  taxAssessmentPeriod: string;
+  charitablePurpose: string;
+  nonDeductibleMembershipFees: boolean;
+  receiptPlace: string;
+  docusignPowerFormUrl: string;
+  waiverRecipientEmail: string;
 }
+
+export const clubInvoiceSettingsSchema = z.object({
+  clubName: z.string(),
+  department: z.string(),
+  addressLine1: z.string(),
+  addressLine2: z.string(),
+  email: z.string(),
+  website: z.string(),
+  phone: z.string(),
+  bankName: z.string(),
+  iban: z.string(),
+  bic: z.string(),
+  creditorId: z.string(),
+  taxNumber: z.string(),
+  registrationCourt: z.string(),
+  registrationNumber: z.string(),
+  presidentName: z.string(),
+  treasurerName: z.string(),
+  defaultPaymentTermDays: z.number().int().min(1).max(365),
+  invoiceFee: z.number().min(0),
+  subjectTemplate: z.string(),
+  introText: z.string(),
+  outroText: z.string(),
+  logoUrl: z.string(),
+  taxOfficeName: z.string(),
+  taxOfficeNumber: z.string(),
+  taxExemptionType: z.enum(['freistellung', 'feststellung_60a']),
+  taxExemptionDate: z.string(),
+  taxAssessmentPeriod: z.string(),
+  charitablePurpose: z.string(),
+  nonDeductibleMembershipFees: z.boolean(),
+  receiptPlace: z.string(),
+  docusignPowerFormUrl: z.string(),
+  waiverRecipientEmail: z.string(),
+});
 
 export interface InvoiceItem {
   memberId: string;
@@ -72,4 +122,14 @@ export const DEFAULT_CLUB_INVOICE_SETTINGS: ClubInvoiceSettings = {
   introText: 'Sehr geehrte Damen und Herren,\n\nhiermit stellen wir Ihnen den satzungsgemäßen Mitgliedsbeitrag für das Beitragsjahr {year} in Rechnung:',
   outroText: 'Bitte überweisen Sie den fälligen Gesamtbetrag bis zum {dueDate} auf das unten angegebene Vereinskonto unter Angabe des Verwendungszwecks.',
   logoUrl: '/szi_wappen.svg',
+  taxOfficeName: 'Finanzamt Biberach',
+  taxOfficeNumber: '54001/12345',
+  taxExemptionType: 'freistellung',
+  taxExemptionDate: '15.05.2024',
+  taxAssessmentPeriod: '2021 bis 2023',
+  charitablePurpose: 'Förderung von Kunst und Kultur sowie des traditionellen Brauchtums',
+  nonDeductibleMembershipFees: true,
+  receiptPlace: 'Ingoldingen',
+  docusignPowerFormUrl: '',
+  waiverRecipientEmail: 'kassier@schalmeienzug-ingoldingen.de',
 };

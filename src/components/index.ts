@@ -1,4 +1,5 @@
 export { Header } from './Header.tsx';
+export type { AppArea } from './Header.tsx';
 export { UploadCard } from './UploadCard.tsx';
 export { KpiCards } from './KpiCards.tsx';
 export { FilterBar } from './FilterBar.tsx';
@@ -12,3 +13,5 @@ export { GitHubPublishModal } from './GitHubPublishModal.tsx';
 export { InvoiceDocument } from './InvoiceDocument.tsx';
 export { InvoiceModal } from './InvoiceModal.tsx';
 export { SepaExportModal } from './SepaExportModal.tsx';
+export { DonationsWorkspace } from './DonationsWorkspace.tsx';
+export { WaiverLinkPage } from './WaiverLinkPage.tsx';

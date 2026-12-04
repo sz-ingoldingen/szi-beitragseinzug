@@ -1,9 +1,19 @@
 import React from 'react';
-import { ShieldCheck } from 'lucide-react';
+import { ShieldCheck, CreditCard, HeartHandshake } from 'lucide-react';
 
-export function Header(): React.JSX.Element {
+export type AppArea = 'sepa' | 'donations';
+
+interface HeaderProps {
+  activeArea?: AppArea;
+  onSelectArea?: (area: AppArea) => void;
+}
+
+export function Header({
+  activeArea = 'sepa',
+  onSelectArea,
+}: HeaderProps): React.JSX.Element {
   return (
-    <header className="bg-[#261420] text-white shadow-xl sticky top-0 z-30 border-b-4 border-[#AC8AD7]">
+    <header className="bg-[#261420] text-white shadow-xl sticky top-0 z-30 border-b-4 border-[#AC8AD7] no-print">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center space-x-3.5">
           <div className="shrink-0">
@@ -22,19 +32,50 @@ export function Header(): React.JSX.Element {
                 1985
               </span>
               <span className="text-xs bg-[#EFC415] text-[#261420] font-bold px-2 py-0.5 rounded-full shadow-sm">
-                SEPA
+                {activeArea === 'donations' ? 'Spenden & Pauschalen' : 'SEPA'}
               </span>
             </div>
             <p className="text-xs text-[#E4D5F7]">
-              Automatische Beitragsberechnung & Lastschriftenerstellung (Stichtag: 15.04. | Beitragsordnung 2025)
+              {activeArea === 'donations'
+                ? 'Ehrenamts- & Übungsleiterpauschalen, Verzichtserklärungen & Spendenbescheinigungen (BMF Anlage 3)'
+                : 'Automatische Beitragsberechnung & Lastschriftenerstellung (Stichtag: 15.04. | Beitragsordnung 2025)'}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {onSelectArea && (
+            <nav className="flex bg-[#1A0C16] p-1 rounded-xl border border-[#572986] text-xs">
+              <button
+                type="button"
+                onClick={() => onSelectArea('sepa')}
+                className={`px-3 py-1.5 rounded-lg font-semibold transition flex items-center gap-1.5 cursor-pointer ${
+                  activeArea === 'sepa'
+                    ? 'bg-[#9565C8] text-white shadow-xs'
+                    : 'text-[#E4D5F7] hover:text-white'
+                }`}
+              >
+                <CreditCard className="w-3.5 h-3.5" />
+                <span>Beitragseinzug</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectArea('donations')}
+                className={`px-3 py-1.5 rounded-lg font-semibold transition flex items-center gap-1.5 cursor-pointer ${
+                  activeArea === 'donations'
+                    ? 'bg-[#9565C8] text-white shadow-xs'
+                    : 'text-[#E4D5F7] hover:text-white'
+                }`}
+              >
+                <HeartHandshake className="w-3.5 h-3.5" />
+                <span>Pauschalen & Spenden</span>
+              </button>
+            </nav>
+          )}
+
           <div className="flex items-center gap-1.5 text-xs bg-[#361B2E] text-[#E4D5F7] border border-[#572986] px-3 py-1.5 rounded-lg shadow-sm">
             <ShieldCheck className="w-4 h-4 text-[#AC8AD7]" />
-            <span>100% Client-Side (TypeScript & DSGVO-sicher)</span>
+            <span>100% Client-Side (ohne DB & DSGVO-sicher)</span>
           </div>
         </div>
       </div>
