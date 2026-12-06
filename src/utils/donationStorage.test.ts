@@ -81,6 +81,15 @@ describe('donationStorage & Demodaten', () => {
     expect(() => parseClubSettingsJson(JSON.stringify({ clubName: null }))).toThrow();
     expect(() => parseClubSettingsJson(JSON.stringify({ unrelated: 123 }))).toThrow();
     expect(() => parseDonationWorkspaceJson(JSON.stringify([{ foo: 'bar' }]))).toThrow();
+
+    // Altere JSON-Exporte mit entferntem docusignPowerFormUrl-Feld bleiben abwärtskompatibel
+    const legacyJson = JSON.stringify({
+      ...custom,
+      docusignPowerFormUrl: 'https://na4.docusign.net/Member/PowerFormSigning.aspx?id=legacy',
+    });
+    const migrated = parseClubSettingsJson(legacyJson);
+    expect(migrated.taxOfficeName).toBe('Finanzamt Ulm');
+    expect('docusignPowerFormUrl' in migrated).toBe(false);
   });
 
   it('stellt valide Copy-&-Paste-Beispieldaten bereit', () => {

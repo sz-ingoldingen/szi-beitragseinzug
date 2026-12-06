@@ -3,7 +3,7 @@ import {
   Building2,
   CheckCircle2,
   Download,
-  FileJson,
+  Link2,
   RotateCcw,
   Save,
   Upload,
@@ -371,6 +371,12 @@ export function ClubTaxSettingsPanel({
               placeholder="Förderung von Kunst und Kultur sowie des traditionellen Brauchtums"
               className="w-full text-xs p-2 border border-stone-300 rounded-lg bg-white"
             />
+            {draft.taxExemptionType === 'freistellung' &&
+              draft.charitablePurpose.replace(/^\s*f[öo]rderung\s+/i, '').trim().length > 60 && (
+                <p className="text-[10px] text-amber-700 mt-1">
+                  Hinweis: Sehr lange Zwecktexte werden im engen Feld von Abschnitt 5 der BMF-Vorlage ggf. abgekürzt.
+                </p>
+              )}
           </div>
 
           <label className="flex items-start gap-2 text-[11px] text-stone-700 pt-1 cursor-pointer">
@@ -388,11 +394,11 @@ export function ClubTaxSettingsPanel({
           </label>
         </div>
 
-        {/* Spalte 3: Digitaler Versand (DocuSign & E-Mail-Link) */}
-        <div className="bg-stone-50 border border-stone-200 rounded-xl p-4 space-y-2.5">
+        {/* Spalte 3: Digitaler Verzicht (Direkt-Link & Rückmeldung) */}
+        <div className="bg-stone-50 border border-stone-200 rounded-xl p-4 space-y-3">
           <h4 className="text-xs font-bold text-stone-800 uppercase tracking-wider flex items-center gap-1.5">
-            <FileJson className="w-3.5 h-3.5 text-stone-500" />
-            Digitaler Verzicht (Link & DocuSign)
+            <Link2 className="w-3.5 h-3.5 text-stone-500" />
+            Digitaler Verzicht (Direkt-Link)
           </h4>
 
           <div>
@@ -407,23 +413,14 @@ export function ClubTaxSettingsPanel({
               className="w-full text-xs p-2 border border-stone-300 rounded-lg bg-white"
             />
             <p className="text-[10px] text-stone-500 mt-1">
-              Wird im DB-freien Erklärungs-Link als Antwort-Adresse für <code>mailto:</code> hinterlegt.
+              Wird im DB-freien Direkt-Link als Antwort-Adresse für <code>mailto:</code> hinterlegt.
             </p>
           </div>
 
-          <div>
-            <label className="block text-[11px] font-semibold text-stone-700 mb-1">
-              Optional: DocuSign PowerForm-Link
-            </label>
-            <input
-              type="url"
-              value={draft.docusignPowerFormUrl}
-              onChange={e => setDraft({ ...draft, docusignPowerFormUrl: e.target.value })}
-              placeholder="https://na4.docusign.net/Member/PowerFormSigning.aspx?..."
-              className="w-full text-xs p-2 border border-stone-300 rounded-lg bg-white"
-            />
-            <p className="text-[10px] text-stone-500 mt-1">
-              Falls du in DocuSign eine PowerForm anlegst, wird dieser Link automatisch in E-Mail-Vorlagen eingefügt.
+          <div className="bg-white border border-stone-200 rounded-lg p-3 text-[11px] text-stone-600 leading-relaxed space-y-1">
+            <p className="font-semibold text-stone-700">100 % Browser-basiert per Direkt-Link</p>
+            <p>
+              Für jede Pauschale wird ein persönlicher Erklärungs-Link ohne Datenbank erzeugt. Empfänger wählen zwischen Auszahlung und Verzicht und senden die Rückmeldung bzw. das unterschriebene PDF direkt an diese E-Mail-Adresse zurück.
             </p>
           </div>
         </div>

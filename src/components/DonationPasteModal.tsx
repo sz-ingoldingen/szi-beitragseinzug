@@ -4,9 +4,12 @@ import {
   DONATION_TYPE_SHORT_LABELS,
   DonationEntry,
 } from '../types/donations';
-import { parsePastedDonationRows } from '../utils/donationParser';
+import {
+  formatActivityAndPeriod,
+  formatClaimBasis,
+  parsePastedDonationRows,
+} from '../utils/donationParser';
 import { SAMPLE_PASTE_TSV } from '../utils/donationSampleData';
-import { formatDateGerman } from '../utils/invoiceStorage';
 
 interface DonationPasteModalProps {
   isOpen: boolean;
@@ -22,12 +25,14 @@ export function DonationPasteModal({
   onImportEntries,
 }: DonationPasteModalProps): React.JSX.Element | null {
   const [rawText, setRawText] = useState<string>(initialText);
-  const [defaultDate, setDefaultDate] = useState<string>(() => formatDateGerman(new Date()));
+  const [defaultDate, setDefaultDate] = useState<string>('');
   const [importMode, setImportMode] = useState<'append' | 'replace'>('append');
 
   React.useEffect(() => {
     if (isOpen) {
       setRawText(initialText);
+      setDefaultDate('');
+      setImportMode('append');
     }
   }, [isOpen, initialText]);
 
@@ -71,13 +76,15 @@ export function DonationPasteModal({
         <div className="p-5 overflow-y-auto space-y-4 flex-1">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs">
-              <label className="font-semibold text-stone-700">Standard-Datum (falls Spalte leer):</label>
+              <label className="font-semibold text-stone-700">
+                Standard-Datum (falls Spalte leer, optional):
+              </label>
               <input
                 type="text"
                 value={defaultDate}
                 onChange={e => setDefaultDate(e.target.value)}
-                placeholder="TT.MM.JJJJ"
-                className="w-28 text-xs p-1.5 border border-stone-300 rounded-lg"
+                placeholder="TT.MM.JJJJ (optional)"
+                className="w-36 text-xs p-1.5 border border-stone-300 rounded-lg"
               />
             </div>
 
@@ -138,8 +145,8 @@ export function DonationPasteModal({
                       <th className="py-1.5 px-3">Name</th>
                       <th className="py-1.5 px-3">Art</th>
                       <th className="py-1.5 px-3 text-right">Betrag</th>
-                      <th className="py-1.5 px-3">Tätigkeit</th>
-                      <th className="py-1.5 px-3">Datum</th>
+                      <th className="py-1.5 px-3">Tätigkeit / Zeitraum</th>
+                      <th className="py-1.5 px-3">Grundlage / Datum</th>
                       <th className="py-1.5 px-3">Anschrift / E-Mail</th>
                     </tr>
                   </thead>
@@ -153,8 +160,23 @@ export function DonationPasteModal({
                         <td className="py-1.5 px-3 text-right font-mono font-bold">
                           {e.amount.toFixed(2).replace('.', ',')} €
                         </td>
-                        <td className="py-1.5 px-3 text-stone-600">{e.activity || '—'}</td>
-                        <td className="py-1.5 px-3 font-mono text-stone-600">{e.date || '—'}</td>
+                        <td className="py-1.5 px-3 text-stone-600">
+                          {e.type === 'geldspende'
+                            ? e.activity || '—'
+                            : formatActivityAndPeriod(e.activity, e.billingYear, e.date)}
+                        </td>
+                        <td className="py-1.5 px-3 text-stone-600">
+                          <div>
+                            {e.type === 'geldspende'
+                              ? e.date || '—'
+                              : formatClaimBasis(e.claimBasis, e.date)}
+                          </div>
+                          {e.dueDate && (
+                            <div className="text-[10px] font-mono text-stone-500">
+                              Fällig: {e.dueDate}
+                            </div>
+                          )}
+                        </td>
                         <td className="py-1.5 px-3 text-stone-500 truncate max-w-[180px]">
                           {[e.street, e.zipCity, e.email].filter(Boolean).join(', ') || '—'}
                         </td>
@@ -178,7 +200,11 @@ export function DonationPasteModal({
               />
               <span>An bestehende Liste anfügen</span>
             </label>
-            <label className="flex items-center gap-1.5 cursor-pointer">
+            <label
+              className={`flex items-center gap-1.5 cursor-pointer ${
+                importMode === 'replace' ? 'text-amber-800 font-semibold' : ''
+              }`}
+            >
               <input
                 type="radio"
                 name="pasteMode"

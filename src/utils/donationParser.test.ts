@@ -1,19 +1,28 @@
 import { describe, it, expect } from 'vitest';
 import {
+  buildTreasurerEmailHref,
   buildWaiverShareUrl,
   computeAllowanceLimitWarnings,
   decodeWaiverLinkPayload,
   encodeWaiverLinkPayload,
   enrichDonationEntriesFromMembers,
-  generateDocuSignBulkCsv,
+  formatActivityAndPeriod,
+  formatClaimBasis,
+  formatClubLegalName,
+  formatWaiverDeclarationText,
   generatePayoutAuditCsv,
   generatePayoutSepaCsv,
+  getClubSettingsReceiptErrors,
+  getEntryReceiptErrors,
   getReceiptValidationErrors,
   getTaxExemptionValidityWarning,
+  isLocalOriginUrl,
+  isValidCalendarDateInput,
   numberToGermanCurrencyWords,
   parseDonationType,
   parseGermanAmount,
   parsePastedDonationRows,
+  pruneGeneratedReceiptIds,
 } from './donationParser';
 import { DEFAULT_CLUB_INVOICE_SETTINGS } from '../types/invoice';
 import { DEFAULT_TRANSFER_EXPORT_SETTINGS, DonationEntry } from '../types/donations';
@@ -300,6 +309,18 @@ describe('donationParser & Exporters', () => {
     expect(warnings['a1']).toContain('960');
     expect(warnings['a2']).toContain('1000,00');
     expect(warnings['b1']).toBeUndefined();
+
+    // 2025er-Grenzen (840 € / 3.000 €) und leere Namen ignorieren
+    const olderAndBlank: DonationEntry[] = [
+      { ...entries[0], id: 'old-1', name: 'Alt Jahr', amount: 850, date: '01.10.2025', billingYear: '2025' },
+      { ...entries[0], id: 'blank-1', name: '', amount: 600, date: '01.10.2026' },
+      { ...entries[0], id: 'blank-2', name: '   ', amount: 600, date: '01.10.2026' },
+    ];
+    const oldWarnings = computeAllowanceLimitWarnings(olderAndBlank);
+    expect(oldWarnings['old-1']).toContain('840');
+    expect(oldWarnings['old-1']).toContain('2025');
+    expect(oldWarnings['blank-1']).toBeUndefined();
+    expect(oldWarnings['blank-2']).toBeUndefined();
   });
 
   it('wandelt Beträge korrekt in deutsche Zahlwörter um', () => {
@@ -339,9 +360,17 @@ describe('donationParser & Exporters', () => {
     expect(
       getTaxExemptionValidityWarning(validFreistellung, new Date(2026, 11, 4))
     ).toBeNull();
+
+    // Tageszeitunabhängige Stichtagsprüfung (am genauen Ablauftag noch gültig, ab Folgetag Warnung)
+    expect(
+      getTaxExemptionValidityWarning(validFreistellung, new Date(2029, 4, 15, 23, 59, 59))
+    ).toBeNull();
+    expect(
+      getTaxExemptionValidityWarning(validFreistellung, new Date(2029, 4, 16, 0, 0, 0))
+    ).toContain('5 Jahre');
   });
 
-  it('erzeugt DocuSign Bulk-CSV, Auszahlungs-CSV und SEPA-Überweisungs-CSV mit UTF-8 BOM', () => {
+  it('erzeugt Auszahlungs-CSV und SEPA-Überweisungs-CSV mit UTF-8 BOM', () => {
     const entries: DonationEntry[] = [
       {
         id: '1',
@@ -379,11 +408,6 @@ describe('donationParser & Exporters', () => {
       },
     ];
 
-    const dsCsv = generateDocuSignBulkCsv(entries, DEFAULT_CLUB_INVOICE_SETTINGS);
-    expect(dsCsv.startsWith('\uFEFF')).toBe(true);
-    expect(dsCsv).toContain('Empfaenger::Name');
-    expect(dsCsv).toContain('Max Mustermann');
-
     const auditCsv = generatePayoutAuditCsv(entries);
     expect(auditCsv.startsWith('\uFEFF')).toBe(true);
     expect(auditCsv).toContain('Max Mustermann');
@@ -414,7 +438,7 @@ describe('donationParser & Exporters', () => {
       street: 'Straße 1',
       zipCity: '88456 Ingoldingen',
       email: 'joerg@example.com',
-      iban: '',
+      iban: 'DE89370400440532013000',
       bic: '',
       type: 'uebungsleiter',
       amount: 750,
@@ -433,9 +457,55 @@ describe('donationParser & Exporters', () => {
     expect(decoded.name).toBe('Jörg Müller-Übel');
     expect(decoded.amount).toBe(750);
     expect(decoded.type).toBe('uebungsleiter');
+    // Sensible E-Mail und IBAN dürfen nicht im Direkt-Link kodiert werden
+    expect(decoded.email).toBe('');
+    expect(decoded.iban).toBe('');
+
+    // Leerer Vereinsname im Settings-Objekt bricht den Link nicht
+    const emptyClubUrl = buildWaiverShareUrl(
+      entry,
+      { ...DEFAULT_CLUB_INVOICE_SETTINGS, clubName: '' },
+      'https://example.org/app/'
+    );
+    const emptyClubDecoded = decodeWaiverLinkPayload(emptyClubUrl.split('#erklaerung?d=')[1]);
+    expect(emptyClubDecoded.clubName).toBe('Schalmeienzug Ingoldingen e. V.');
 
     expect(() => encodeWaiverLinkPayload(decoded)).not.toThrow();
     expect(() => decodeWaiverLinkPayload('kaputt!')).toThrow();
+  });
+
+  it('erzeugt E-Mail-Entwurf (mailto:) ausschließlich mit persönlichem Direkt-Link', () => {
+    const entry: DonationEntry = {
+      id: 'mail-1',
+      name: 'Hans Huber',
+      street: 'Beispielweg 3',
+      zipCity: '88456 Ingoldingen',
+      email: 'hans@example.com',
+      iban: '',
+      bic: '',
+      type: 'ehrenamt',
+      amount: 960,
+      activity: '1. Vorstand',
+      billingYear: '2026',
+      claimBasis: 'Ausschussbeschluss',
+      date: '23.11.2026',
+      dueDate: '31.12.2026',
+      waiverDate: '',
+      status: 'entwurf',
+      selected: true,
+      notes: '',
+    };
+
+    const shareUrl = buildWaiverShareUrl(entry, DEFAULT_CLUB_INVOICE_SETTINGS, 'https://example.org/app/');
+    const href = buildTreasurerEmailHref(entry, DEFAULT_CLUB_INVOICE_SETTINGS, shareUrl);
+    expect(href.startsWith('mailto:hans%40example.com?')).toBe(true);
+    const decodedHref = decodeURIComponent(href);
+    expect(decodedHref).toContain(shareUrl);
+    expect(decodedHref).toContain('1. Vorstand / 2026');
+    expect(decodedHref).toContain('Ausschussbeschluss vom 23.11.2026');
+    expect(decodedHref).toContain('Fällig am: 31.12.2026');
+    expect(decodedHref).toContain('960,00 €');
+    expect(decodedHref.toLowerCase()).not.toContain('docusign');
   });
 
   it('validiert Pflichtfelder für Zuwendungsbestätigungen', () => {
@@ -459,5 +529,276 @@ describe('donationParser & Exporters', () => {
     const errors = getReceiptValidationErrors(incomplete, DEFAULT_CLUB_INVOICE_SETTINGS);
     expect(errors).toContain('Vollständige Anschrift fehlt');
     expect(errors).toContain('Spendeneingangsdatum fehlt');
+
+    // Aufwandsspende ohne Verzichtsdatum darf NICHT auf Vertrags-/Beschlussdatum zurückfallen
+    const waiverWithoutDate: DonationEntry = {
+      ...incomplete,
+      type: 'ehrenamt',
+      street: 'Musterweg 1',
+      zipCity: '88456 Ingoldingen',
+      date: '01.02.2026',
+      waiverDate: '',
+      status: 'verzicht',
+    };
+    const waiverErrors = getReceiptValidationErrors(waiverWithoutDate, DEFAULT_CLUB_INVOICE_SETTINGS);
+    expect(waiverErrors).toContain('Verzichtsdatum fehlt');
+
+    // Ungültige Kalenderdaten, Chronologie (Verzicht vor Beschluss) und fehlender Veranlagungszeitraum
+    const invalidDatesEntry: DonationEntry = {
+      ...waiverWithoutDate,
+      date: '23.11.2026',
+      waiverDate: '31.02.2026',
+    };
+    expect(getEntryReceiptErrors(invalidDatesEntry)).toContain(
+      'Verzichtsdatum ungültig (TT.MM.JJJJ)'
+    );
+
+    const chronologicalErrorEntry: DonationEntry = {
+      ...waiverWithoutDate,
+      date: '23.11.2026',
+      waiverDate: '15.11.2026',
+    };
+    expect(getEntryReceiptErrors(chronologicalErrorEntry)).toContain(
+      'Verzichtsdatum liegt vor dem Beschluss-/Vertragsdatum'
+    );
+
+    expect(
+      getClubSettingsReceiptErrors({
+        ...DEFAULT_CLUB_INVOICE_SETTINGS,
+        taxAssessmentPeriod: '',
+        taxExemptionDate: '15.05.24',
+      })
+    ).toEqual(
+      expect.arrayContaining([
+        'Veranlagungszeitraum in Stammdaten fehlt',
+        'Bescheiddatum in Stammdaten ungültig (TT.MM.JJJJ)',
+      ])
+    );
+
+    expect(
+      getClubSettingsReceiptErrors({
+        ...DEFAULT_CLUB_INVOICE_SETTINGS,
+        taxExemptionType: 'feststellung_60a',
+        taxAssessmentPeriod: '',
+      })
+    ).toEqual([]);
+
+    // Ungültiges Bescheiddatum darf in der Gültigkeitswarnung nicht still ignoriert werden
+    expect(
+      getTaxExemptionValidityWarning({
+        ...DEFAULT_CLUB_INVOICE_SETTINGS,
+        taxExemptionDate: '01.01.20',
+      })
+    ).toContain('ungültig');
+  });
+
+  it('formatiert Tätigkeit/Zeitraum, Anspruchsgrundlage, Fälligkeit und Verzichtstext korrekt', () => {
+    expect(formatActivityAndPeriod('1. Vorstand', '2026', '23.11.2026')).toBe('1. Vorstand / 2026');
+    expect(formatActivityAndPeriod('1. Vorstand / 2026', '2026', '')).toBe('1. Vorstand / 2026');
+    expect(formatActivityAndPeriod('1. Vorstand', '', '23.11.2026')).toBe('1. Vorstand / 2026');
+    expect(formatActivityAndPeriod('Übungsleitung 2025', '', '01.02.2026')).toBe('Übungsleitung 2025');
+
+    expect(formatClaimBasis('Ausschussbeschluss', '23.11.2026')).toBe('Ausschussbeschluss vom 23.11.2026');
+    expect(formatClaimBasis('Übungsleitervertrag', '2026-02-01')).toBe('Übungsleitervertrag vom 01.02.2026');
+    expect(formatClaimBasis('Ausschussbeschluss vom 23.11.2026', '23.11.2026')).toBe('Ausschussbeschluss vom 23.11.2026');
+    expect(formatClaimBasis('', '23.11.2026')).toBe('23.11.2026');
+    expect(formatClaimBasis('', '')).toBe('—');
+
+    expect(formatClubLegalName('Schalmeienzug Ingoldingen e.V.')).toBe('Schalmeienzug Ingoldingen e. V.');
+    expect(formatWaiverDeclarationText(960, 'Schalmeienzug Ingoldingen e.V.')).toBe(
+      'Ich verzichte freiwillig und in voller Höhe auf die Auszahlung meines oben genannten Vergütungsanspruchs von 960,00 € gegenüber dem Schalmeienzug Ingoldingen e. V. Ich wende den Betrag dem Verein als Spende zu und bitte um eine Zuwendungsbestätigung.'
+    );
+  });
+
+  it('parst optionale Spalten Abrechnungsjahr, Anspruchsgrundlage und Fällig am ohne Standarddatum zu erfinden', () => {
+    const pasted = [
+      'Name;Betrag;Art;Tätigkeit;Abrechnungsjahr;Anspruchsgrundlage;Datum;Fällig am',
+      'Anna Vorstand;960,00;Ehrenamtspauschale;1. Vorstand;2026;Ausschussbeschluss;23.11.2026;',
+      'Max Dirigent;1500,00;Übungsleiterpauschale;Dirigat;2026;Übungsleitervertrag;01.02.2026;31.12.2026',
+    ].join('\n');
+
+    const { entries, warnings } = parsePastedDonationRows(pasted, '06.12.2026');
+    expect(warnings).toHaveLength(0);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({
+      name: 'Anna Vorstand',
+      billingYear: '2026',
+      claimBasis: 'Ausschussbeschluss',
+      date: '23.11.2026',
+      dueDate: '',
+    });
+    expect(entries[1]).toMatchObject({
+      name: 'Max Dirigent',
+      billingYear: '2026',
+      claimBasis: 'Übungsleitervertrag',
+      date: '01.02.2026',
+      dueDate: '31.12.2026',
+    });
+  });
+
+  it('decodiert ältere Erklärungs-Link-Payloads ohne neue Felder abwärtskompatibel', () => {
+    const legacyToken = encodeWaiverLinkPayload({
+      entryId: 'old-1',
+      name: 'Legacy Person',
+      street: '',
+      zipCity: '',
+      email: '',
+      iban: '',
+      type: 'ehrenamt',
+      amount: 500,
+      activity: 'Kassier',
+      billingYear: '',
+      claimBasis: '',
+      claimDate: '15.10.2025',
+      dueDate: '',
+      clubName: 'Schalmeienzug Ingoldingen e.V.',
+      clubAddress: '',
+      recipientEmail: '',
+    });
+    // Entferne neue Keys manuell aus JSON zur Simulation eines alten Links
+    const rawJson = JSON.stringify({
+      entryId: 'old-1',
+      name: 'Legacy Person',
+      type: 'ehrenamt',
+      amount: 500,
+      activity: 'Kassier',
+      claimDate: '15.10.2025',
+      clubName: 'Schalmeienzug Ingoldingen e.V.',
+    });
+    const legacyUrlSafe = Buffer.from(rawJson, 'utf-8')
+      .toString('base64')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    const decoded = decodeWaiverLinkPayload(legacyUrlSafe);
+    expect(decoded.billingYear).toBe('');
+    expect(decoded.claimBasis).toBe('');
+    expect(decoded.dueDate).toBe('');
+    expect(legacyToken.length).toBeGreaterThan(10);
+  });
+
+  it('verhindert Spalten-Kollisionen bei Beschlussdatum, Tätigkeitszeitraum und IBAN des Empfängers', () => {
+    const pasted = [
+      'IBAN des Empfängers;Name;Betrag;Art;Tätigkeitszeitraum;Anspruchsgrundlage;Beschlussdatum;Abrechnungsjahr',
+      'DE89370400440532013000;Anna Test;480,00;Ehrenamtspauschale;Kassenführung;Ausschussbeschluss;23.11.2026;2026',
+    ].join('\n');
+
+    const { entries, warnings } = parsePastedDonationRows(pasted);
+    expect(warnings).toHaveLength(0);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      name: 'Anna Test',
+      iban: 'DE89370400440532013000',
+      activity: 'Kassenführung',
+      claimBasis: 'Ausschussbeschluss',
+      date: '23.11.2026',
+      billingYear: '2026',
+    });
+  });
+
+  it('validiert Kalenderdaten und erkennt lokale URLs zuverlässig', () => {
+    expect(isValidCalendarDateInput('06.12.2026')).toBe(true);
+    expect(isValidCalendarDateInput('2026-12-06')).toBe(true);
+    expect(isValidCalendarDateInput('31.02.2026')).toBe(false);
+    expect(isValidCalendarDateInput('15.11.202')).toBe(false);
+    expect(isValidCalendarDateInput('')).toBe(false);
+
+    expect(isLocalOriginUrl('http://localhost:5173/')).toBe(true);
+    expect(isLocalOriginUrl('http://127.0.0.1:4173/#erklaerung')).toBe(true);
+    expect(isLocalOriginUrl('file:///home/user/index.html')).toBe(true);
+    expect(isLocalOriginUrl('https://sz-ingoldingen.github.io/szi-beitragseinzug/')).toBe(false);
+  });
+
+  it('verhindert Header-Fallback-Kollisionen bei fehlender Art-Spalte, erkennt Vor- und Nachname sowie Geldspende ohne Fälligkeit', () => {
+    const pasted = ['Name;Tätigkeit;Betrag', 'Anna;Dirigat;300'].join('\n');
+    const { entries, warnings } = parsePastedDonationRows(pasted, '2026-12-06');
+    expect(warnings).toHaveLength(0);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      name: 'Anna',
+      activity: 'Dirigat',
+      amount: 300,
+      type: 'ehrenamt',
+      date: '06.12.2026',
+    });
+
+    const pastedVorUndNachname = [
+      'Art;Vor- und Nachname;Betrag;Fällig am',
+      'Geldspende;Bäcker Hans;250,00;31.12.2026',
+      'Ehrenamt;Müller Lisa;120,00;31.12.2026',
+    ].join('\n');
+    const res2 = parsePastedDonationRows(pastedVorUndNachname);
+    expect(res2.warnings).toHaveLength(0);
+    expect(res2.entries).toHaveLength(2);
+    expect(res2.entries[0]).toMatchObject({
+      name: 'Bäcker Hans',
+      type: 'geldspende',
+      amount: 250,
+      dueDate: '',
+    });
+    expect(res2.entries[1]).toMatchObject({
+      name: 'Müller Lisa',
+      type: 'ehrenamt',
+      amount: 120,
+      dueDate: '31.12.2026',
+    });
+  });
+
+  it('bereinigt lastGeneratedReceiptIds zuverlässig bei Statuswechsel, Erledigung oder Löschung', () => {
+    const baseEntries: DonationEntry[] = [
+      {
+        id: 'r1',
+        name: 'A',
+        street: 'S 1',
+        zipCity: '88456 I',
+        email: '',
+        iban: '',
+        bic: '',
+        type: 'ehrenamt',
+        amount: 100,
+        activity: '',
+        date: '01.02.2026',
+        waiverDate: '15.11.2026',
+        status: 'verzicht',
+        selected: true,
+        notes: '',
+      },
+      {
+        id: 'r2',
+        name: 'B',
+        street: 'S 2',
+        zipCity: '88456 I',
+        email: '',
+        iban: '',
+        bic: '',
+        type: 'ehrenamt',
+        amount: 200,
+        activity: '',
+        date: '01.02.2026',
+        waiverDate: '15.11.2026',
+        status: 'auszahlung',
+        selected: true,
+        notes: '',
+      },
+      {
+        id: 'r3',
+        name: 'C',
+        street: 'S 3',
+        zipCity: '88456 I',
+        email: '',
+        iban: '',
+        bic: '',
+        type: 'geldspende',
+        amount: 50,
+        activity: '',
+        date: '01.11.2026',
+        waiverDate: '',
+        status: 'erledigt',
+        selected: true,
+        notes: '',
+      },
+    ];
+
+    expect(pruneGeneratedReceiptIds(['r1', 'r2', 'r3', 'deleted'], baseEntries)).toEqual(['r1']);
   });
 });

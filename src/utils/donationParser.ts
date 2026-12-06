@@ -35,6 +35,131 @@ function sanitizeText(value: string): string {
   return (value || '').replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
 }
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Formatiert den Vereinsnamen für Rechtstexte (z. B. "e.V." -> "e. V.").
+ */
+export function formatClubLegalName(clubName: string): string {
+  const clean = sanitizeText(clubName);
+  if (!clean) return 'Schalmeienzug Ingoldingen e. V.';
+  return clean.replace(/\be\.V\./g, 'e. V.');
+}
+
+/**
+ * Extrahiert ein vierstelliges Jahr aus einem Datums- oder Zeitraum-String.
+ */
+export function extractYearFromDate(value?: string): string {
+  const match = (value || '').match(/\b((?:19|20)\d{2})\b/);
+  return match ? match[1] : '';
+}
+
+/**
+ * Formatiert das Feld "Tätigkeit / Zeitraum" (z. B. "1. Vorstand / 2026").
+ */
+export function formatActivityAndPeriod(
+  activity?: string,
+  billingYear?: string,
+  fallbackDate?: string
+): string {
+  const cleanActivity = sanitizeText(activity || '');
+  const explicitPeriod = sanitizeText(billingYear || '');
+  const activityHasYear = /\b(?:19|20)\d{2}\b/.test(cleanActivity);
+  const cleanPeriod =
+    explicitPeriod || (activityHasYear ? '' : extractYearFromDate(fallbackDate));
+
+  if (cleanActivity && cleanPeriod) {
+    const yearAlreadyIncluded = new RegExp(`(?:^|\\D)${escapeRegex(cleanPeriod)}(?:\\D|$)`).test(
+      cleanActivity
+    );
+    return yearAlreadyIncluded ? cleanActivity : `${cleanActivity} / ${cleanPeriod}`;
+  }
+  return cleanActivity || cleanPeriod || '—';
+}
+
+/**
+ * Parst ein Datum im Format TT.MM.JJJJ oder YYYY-MM-DD kalendarisch streng (null bei ungültigem Datum).
+ */
+export function parseCalendarDate(raw: string): Date | null {
+  const clean = (raw || '').trim();
+  if (!clean) return null;
+  let day: number;
+  let month: number;
+  let year: number;
+
+  const deMatch = clean.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+  const isoMatch = clean.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (deMatch) {
+    day = Number(deMatch[1]);
+    month = Number(deMatch[2]);
+    year = Number(deMatch[3]);
+  } else if (isoMatch) {
+    year = Number(isoMatch[1]);
+    month = Number(isoMatch[2]);
+    day = Number(isoMatch[3]);
+  } else {
+    return null;
+  }
+
+  if (month < 1 || month > 12 || day < 1 || day > 31 || year < 1900 || year > 2100) {
+    return null;
+  }
+  const d = new Date(year, month - 1, day);
+  if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
+    return null;
+  }
+  return d;
+}
+
+/**
+ * Prüft, ob ein Datum im Format TT.MM.JJJJ oder YYYY-MM-DD kalendarisch gültig ist.
+ */
+export function isValidCalendarDateInput(raw: string): boolean {
+  return parseCalendarDate(raw) !== null;
+}
+
+/**
+ * Erkennt lokale Entwicklungs-/Datei-URLs (localhost, 127.0.0.1, file:), die für externe Empfänger nicht erreichbar sind.
+ */
+export function isLocalOriginUrl(url: string): boolean {
+  const clean = (url || '').trim().toLowerCase();
+  return (
+    clean.startsWith('file:') ||
+    /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/.test(clean)
+  );
+}
+
+/**
+ * Formatiert das Feld "Anspruchsgrundlage" aus Beschluss/Vertrag und Datum (z. B. "Ausschussbeschluss vom 23.11.2026").
+ */
+export function formatClaimBasis(claimBasis?: string, claimDate?: string): string {
+  const cleanBasis = sanitizeText(claimBasis || '');
+  const rawDate = sanitizeText(claimDate || '');
+  const formattedDate = rawDate ? formatDateToGerman(rawDate) : '';
+
+  if (cleanBasis && formattedDate) {
+    const alreadyHasDateOrVom =
+      /\bvom\b/i.test(cleanBasis) ||
+      /\d{1,2}\.\d{1,2}\.\d{4}/.test(cleanBasis) ||
+      /\d{4}-\d{1,2}-\d{1,2}/.test(cleanBasis);
+    return alreadyHasDateOrVom ? cleanBasis : `${cleanBasis} vom ${formattedDate}`;
+  }
+  return cleanBasis || formattedDate || '—';
+}
+
+/**
+ * Erzeugt den einheitlichen Verzichtstext für beide Pauschalen-Arten mit 2 Nachkommastellen.
+ */
+export function formatWaiverDeclarationText(amount: number, clubName: string): string {
+  const safeAmount = Number.isFinite(amount) ? Math.max(0, amount) : 0;
+  const formattedAmount = `${safeAmount.toFixed(2).replace('.', ',')} €`;
+  const legalClubName = formatClubLegalName(clubName);
+  const sentenceEnd = legalClubName.endsWith('.') ? '' : '.';
+  return `Ich verzichte freiwillig und in voller Höhe auf die Auszahlung meines oben genannten Vergütungsanspruchs von ${formattedAmount} gegenüber dem ${legalClubName}${sentenceEnd} Ich wende den Betrag dem Verein als Spende zu und bitte um eine Zuwendungsbestätigung.`;
+}
+
 export function createDonationEntryId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -172,12 +297,28 @@ const EXACT_HEADER_TOKENS = new Set([
   'kategorie',
   'pauschale',
   'pauschalenart',
+  'spendenart',
+  'zuwendungsart',
   'taetigkeit',
+  'abrechnungsjahr',
+  'zeitraum',
+  'jahr',
+  'anspruchsgrundlage',
+  'grundlage',
+  'beschluss',
+  'vertrag',
+  'beschlussdatum',
+  'vertragsdatum',
+  'anspruchsdatum',
   'zweck',
   'verwendungszweck',
   'beschreibung',
   'grund',
   'datum',
+  'faellig',
+  'faelligam',
+  'faelligkeit',
+  'faelligkeitsdatum',
   'eingang',
   'spendeneingang',
   'tag',
@@ -254,6 +395,9 @@ export function parsePastedDonationRows(rawText: string, defaultDate = ''): Pars
     email: 7,
     iban: 8,
     bic: 9,
+    billingYear: -1,
+    claimBasis: -1,
+    dueDate: -1,
   };
 
   if (isHeaderRow(rows[0])) {
@@ -269,35 +413,62 @@ export function parsePastedDonationRows(rawText: string, defaultDate = ''): Pars
       email: -1,
       iban: -1,
       bic: -1,
+      billingYear: -1,
+      claimBasis: -1,
+      dueDate: -1,
     };
     rows[0].forEach((rawCol, idx) => {
       const k = normalizeHeaderKey(rawCol);
       if (colMap.email === -1 && (k.includes('email') || k.includes('mail'))) {
         colMap.email = idx;
-      } else if (colMap.name === -1 && (k === 'name' || k.includes('vorname') || k.includes('empfaenger') || k.includes('spender') || k.includes('person'))) {
-        colMap.name = idx;
-      } else if (colMap.amount === -1 && (k.includes('betrag') || k.includes('summe') || k.includes('euro') || k.includes('hoehe'))) {
-        colMap.amount = idx;
-      } else if (colMap.type === -1 && (k === 'art' || k === 'typ' || k.includes('pauschale') || k.includes('kategorie'))) {
-        colMap.type = idx;
-      } else if (colMap.activity === -1 && (k.includes('taetigkeit') || k.includes('zweck') || k.includes('beschreibung') || k.includes('grund') || k.includes('verwendung'))) {
-        colMap.activity = idx;
-      } else if (colMap.date === -1 && (k.includes('datum') || k.includes('eingang') || k.includes('tag'))) {
-        colMap.date = idx;
-      } else if (colMap.street === -1 && (k.includes('strasse') || k.includes('anschrift') || k.includes('adresse'))) {
-        colMap.street = idx;
-      } else if (colMap.zipCity === -1 && (k.includes('plz') || k.includes('ort') || k.includes('stadt'))) {
-        colMap.zipCity = idx;
       } else if (colMap.iban === -1 && k.includes('iban')) {
         colMap.iban = idx;
       } else if (colMap.bic === -1 && k.includes('bic')) {
         colMap.bic = idx;
+      } else if (
+        colMap.name === -1 &&
+        (k === 'name' ||
+          k === 'vorundnachname' ||
+          k === 'nachname' ||
+          k.includes('vorname') ||
+          k.includes('empfaenger') ||
+          k.includes('spender') ||
+          k.includes('person'))
+      ) {
+        colMap.name = idx;
+      } else if (colMap.amount === -1 && (k.includes('betrag') || k.includes('summe') || k.includes('euro') || k.includes('hoehe'))) {
+        colMap.amount = idx;
+      } else if (colMap.type === -1 && (k === 'art' || k === 'typ' || k.includes('pauschale') || k.includes('kategorie') || k.includes('spendenart') || k.includes('zuwendungsart'))) {
+        colMap.type = idx;
+      } else if (colMap.dueDate === -1 && k.includes('faellig')) {
+        colMap.dueDate = idx;
+      } else if (colMap.date === -1 && (k.includes('datum') || k.includes('eingang') || k.includes('tag'))) {
+        colMap.date = idx;
+      } else if (colMap.billingYear === -1 && (k === 'jahr' || k.includes('abrechnungsjahr') || k === 'zeitraum')) {
+        colMap.billingYear = idx;
+      } else if (colMap.claimBasis === -1 && (k.includes('anspruchsgrundlage') || k.includes('grundlage') || k.includes('beschluss') || k.includes('vertrag'))) {
+        colMap.claimBasis = idx;
+      } else if (colMap.activity === -1 && (k.includes('taetigkeit') || k.includes('zweck') || k.includes('beschreibung') || k.includes('grund') || k.includes('verwendung'))) {
+        colMap.activity = idx;
+      } else if (colMap.street === -1 && (k.includes('strasse') || k.includes('anschrift') || k.includes('adresse'))) {
+        colMap.street = idx;
+      } else if (colMap.zipCity === -1 && (k.includes('plz') || k.includes('ort') || k.includes('stadt'))) {
+        colMap.zipCity = idx;
       }
     });
 
-    if (colMap.name === -1) colMap.name = 0;
-    if (colMap.amount === -1) colMap.amount = 1;
-    if (colMap.type === -1) colMap.type = 2;
+    const usedCols = new Set(Object.values(colMap).filter(idx => idx !== -1));
+    if (colMap.name === -1 && !usedCols.has(0)) {
+      colMap.name = 0;
+      usedCols.add(0);
+    }
+    if (colMap.amount === -1 && !usedCols.has(1)) {
+      colMap.amount = 1;
+      usedCols.add(1);
+    }
+    if (colMap.type === -1 && !usedCols.has(2)) {
+      colMap.type = 2;
+    }
   } else if (rows[0].length >= 3) {
     // Heuristik falls ohne Kopfzeile "Name | Art | Betrag" statt "Name | Betrag | Art" eingefügt wurde
     const c1Num = parseGermanAmount(rows[0][1] || '');
@@ -312,6 +483,7 @@ export function parsePastedDonationRows(rawText: string, defaultDate = ''): Pars
   const getCell = (row: string[], idx: number): string =>
     idx >= 0 && idx < row.length ? sanitizeText(row[idx] || '') : '';
 
+  const normalizedDefaultDate = defaultDate ? formatDateToGerman(defaultDate) : '';
   const entries: DonationEntry[] = [];
   for (let i = startIndex; i < rows.length; i++) {
     const row = rows[i];
@@ -334,7 +506,13 @@ export function parsePastedDonationRows(rawText: string, defaultDate = ''): Pars
     }
 
     const rawDate = getCell(row, colMap.date);
-    const formattedDate = rawDate ? formatDateToGerman(rawDate) : defaultDate;
+    const formattedDate = rawDate ? formatDateToGerman(rawDate) : normalizedDefaultDate;
+    const rawDueDate = getCell(row, colMap.dueDate);
+    const formattedDueDate = rawDueDate ? formatDateToGerman(rawDueDate) : '';
+    const rawBillingYear = getCell(row, colMap.billingYear);
+    const billingYear =
+      type === 'geldspende' ? '' : rawBillingYear || extractYearFromDate(formattedDate);
+    const claimBasis = type === 'geldspende' ? '' : getCell(row, colMap.claimBasis);
     const status: DonationWorkflowStatus = type === 'geldspende' ? 'bereit' : 'entwurf';
 
     entries.push({
@@ -348,7 +526,10 @@ export function parsePastedDonationRows(rawText: string, defaultDate = ''): Pars
       type,
       amount: Number.isNaN(amount) ? 0 : amount,
       activity: getCell(row, colMap.activity),
+      billingYear,
+      claimBasis,
       date: formattedDate,
+      dueDate: type === 'geldspende' ? '' : formattedDueDate,
       waiverDate: '',
       status,
       selected: true,
@@ -427,8 +608,25 @@ export function enrichDonationEntriesFromMembers(
   return { entries: updated, matchedCount };
 }
 
+function getAllowanceLimitForYear(
+  type: 'uebungsleiter' | 'ehrenamt',
+  year: string
+): { limit: number; labelYear: string } {
+  const numericYear = Number.parseInt(year, 10);
+  if (Number.isFinite(numericYear) && numericYear < 2026) {
+    return {
+      limit: type === 'uebungsleiter' ? 3000 : 840,
+      labelYear: String(numericYear),
+    };
+  }
+  return {
+    limit: ALLOWANCE_LIMITS_2026[type],
+    labelYear: Number.isFinite(numericYear) ? String(numericYear) : '2026',
+  };
+}
+
 /**
- * Berechnet Warnungen, falls je Person und Pauschalen-Art der Jahresfreibetrag (ab 2026: 3.300 € / 960 €)
+ * Berechnet Warnungen, falls je Person und Pauschalen-Art der Jahresfreibetrag (ab 2026: 3.300 € / 960 €, davor 3.000 € / 840 €)
  * überschritten wird.
  */
 export function computeAllowanceLimitWarnings(entries: DonationEntry[]): Record<string, string> {
@@ -436,9 +634,11 @@ export function computeAllowanceLimitWarnings(entries: DonationEntry[]): Record<
 
   for (const entry of entries) {
     if (entry.type === 'geldspende') continue;
-    const yearMatch = (entry.waiverDate || entry.date || '').match(/(\d{4})/);
+    const personKey = normalizePersonKey(entry.name);
+    if (!personKey) continue;
+    const yearMatch = (entry.billingYear || entry.waiverDate || entry.date || '').match(/(\d{4})/);
     const year = yearMatch ? yearMatch[1] : 'gesamt';
-    const key = `${normalizePersonKey(entry.name)}|${entry.type}|${year}`;
+    const key = `${personKey}|${entry.type}|${year}`;
     const existing = totals.get(key);
     if (existing) {
       existing.sum += entry.amount;
@@ -450,15 +650,17 @@ export function computeAllowanceLimitWarnings(entries: DonationEntry[]): Record<
   const warningsById: Record<string, string> = {};
   for (const entry of entries) {
     if (entry.type === 'geldspende') continue;
-    const yearMatch = (entry.waiverDate || entry.date || '').match(/(\d{4})/);
+    const personKey = normalizePersonKey(entry.name);
+    if (!personKey) continue;
+    const yearMatch = (entry.billingYear || entry.waiverDate || entry.date || '').match(/(\d{4})/);
     const year = yearMatch ? yearMatch[1] : 'gesamt';
-    const key = `${normalizePersonKey(entry.name)}|${entry.type}|${year}`;
+    const key = `${personKey}|${entry.type}|${year}`;
     const bucket = totals.get(key);
     if (!bucket) continue;
-    const limit = ALLOWANCE_LIMITS_2026[entry.type];
+    const { limit, labelYear } = getAllowanceLimitForYear(entry.type, year);
     if (bucket.sum > limit) {
       warningsById[entry.id] =
-        `Jahresfreibetrag überschritten: ${bucket.sum.toFixed(2).replace('.', ',')} € > ${limit.toLocaleString('de-DE')} € (${DONATION_TYPE_SHORT_LABELS[entry.type]} 2026)`;
+        `Jahresfreibetrag überschritten: ${bucket.sum.toFixed(2).replace('.', ',')} € > ${limit.toLocaleString('de-DE')} € (${DONATION_TYPE_SHORT_LABELS[entry.type]} ${labelYear})`;
     }
   }
 
@@ -476,30 +678,85 @@ export function isReceiptEligible(entry: DonationEntry): boolean {
 }
 
 /**
- * Prüft fehlende Pflichtfelder für die offizielle Zuwendungsbestätigung.
+ * Filtert die IDs erzeugter Spendenbescheinigungen auf noch existierende, offene und bescheinigungsfähige Einträge.
  */
-export function getReceiptValidationErrors(
-  entry: DonationEntry,
-  clubSettings: ClubInvoiceSettings
-): string[] {
+export function pruneGeneratedReceiptIds(ids: string[], entries: DonationEntry[]): string[] {
+  if (ids.length === 0) return ids;
+  const byId = new Map(entries.map(e => [e.id, e]));
+  const next = ids.filter(id => {
+    const entry = byId.get(id);
+    return Boolean(entry && isReceiptEligible(entry) && entry.status !== 'erledigt');
+  });
+  return next.length === ids.length ? ids : next;
+}
+
+/**
+ * Prüft zeilenbezogene Pflichtfelder für eine offizielle Zuwendungsbestätigung.
+ */
+export function getEntryReceiptErrors(entry: DonationEntry): string[] {
   const errors: string[] = [];
   if (!entry.name.trim()) errors.push('Name fehlt');
   if (!entry.street.trim() || !entry.zipCity.trim()) errors.push('Vollständige Anschrift fehlt');
   if (!(entry.amount > 0)) errors.push('Betrag muss > 0 € sein');
-  const effectiveDate = entry.type === 'geldspende' ? entry.date : entry.waiverDate || entry.date;
-  if (!effectiveDate.trim()) {
-    errors.push(entry.type === 'geldspende' ? 'Spendeneingangsdatum fehlt' : 'Verzichtsdatum fehlt');
+  if (entry.type === 'geldspende') {
+    if (!entry.date.trim()) {
+      errors.push('Spendeneingangsdatum fehlt');
+    } else if (!isValidCalendarDateInput(entry.date)) {
+      errors.push('Spendeneingangsdatum ungültig (TT.MM.JJJJ)');
+    }
+  } else {
+    const waiverParsed = parseCalendarDate(entry.waiverDate);
+    if (!entry.waiverDate.trim()) {
+      errors.push('Verzichtsdatum fehlt');
+    } else if (!waiverParsed) {
+      errors.push('Verzichtsdatum ungültig (TT.MM.JJJJ)');
+    }
+
+    if (entry.date.trim()) {
+      const claimParsed = parseCalendarDate(entry.date);
+      if (!claimParsed) {
+        errors.push('Beschluss-/Vertragsdatum ungültig (TT.MM.JJJJ)');
+      } else if (waiverParsed && waiverParsed < claimParsed) {
+        errors.push('Verzichtsdatum liegt vor dem Beschluss-/Vertragsdatum');
+      }
+    }
   }
+  return errors;
+}
+
+/**
+ * Prüft stammdatenbezogene Pflichtfelder für offizielle Zuwendungsbestätigungen.
+ */
+export function getClubSettingsReceiptErrors(clubSettings: ClubInvoiceSettings): string[] {
+  const errors: string[] = [];
   if (!clubSettings.clubName.trim() || !clubSettings.addressLine1.trim() || !clubSettings.addressLine2.trim()) {
     errors.push('Vereinsanschrift in Stammdaten unvollständig');
   }
   if (!clubSettings.taxOfficeName.trim() || !clubSettings.taxOfficeNumber.trim() || !clubSettings.taxExemptionDate.trim()) {
     errors.push('Finanzamtsdaten in Stammdaten unvollständig');
+  } else if (!isValidCalendarDateInput(clubSettings.taxExemptionDate)) {
+    errors.push('Bescheiddatum in Stammdaten ungültig (TT.MM.JJJJ)');
+  }
+  if (
+    clubSettings.taxExemptionType === 'freistellung' &&
+    !clubSettings.taxAssessmentPeriod.trim()
+  ) {
+    errors.push('Veranlagungszeitraum in Stammdaten fehlt');
   }
   if (!clubSettings.charitablePurpose.trim()) {
     errors.push('Begünstigter Zweck in Stammdaten fehlt');
   }
   return errors;
+}
+
+/**
+ * Prüft fehlende oder ungültige Pflichtfelder für die offizielle Zuwendungsbestätigung.
+ */
+export function getReceiptValidationErrors(
+  entry: DonationEntry,
+  clubSettings: ClubInvoiceSettings
+): string[] {
+  return [...getEntryReceiptErrors(entry), ...getClubSettingsReceiptErrors(clubSettings)];
 }
 
 /**
@@ -509,18 +766,26 @@ export function getTaxExemptionValidityWarning(
   clubSettings: ClubInvoiceSettings,
   referenceDate: Date = new Date()
 ): string | null {
-  const normalizedDate = formatDateToGerman(clubSettings.taxExemptionDate || '');
-  const match = normalizedDate.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
-  if (!match) return null;
-  const [, dStr, mStr, yStr] = match;
-  const issueDate = new Date(Number(yStr), Number(mStr) - 1, Number(dStr));
-  if (Number.isNaN(issueDate.getTime())) return null;
+  const rawDate = (clubSettings.taxExemptionDate || '').trim();
+  if (!rawDate) return null;
 
+  const issueDate = parseCalendarDate(rawDate);
+  if (!issueDate) {
+    return `Achtung (§ 63 Abs. 5 AO): Das hinterlegte Bescheiddatum „${rawDate}“ ist ungültig (bitte TT.MM.JJJJ prüfen).`;
+  }
+
+  const normalizedDate = formatDateToGerman(rawDate);
   const maxYears = clubSettings.taxExemptionType === 'feststellung_60a' ? 3 : 5;
   const expiryDate = new Date(issueDate);
   expiryDate.setFullYear(expiryDate.getFullYear() + maxYears);
 
-  if (referenceDate > expiryDate) {
+  const normalizedRefDate = new Date(
+    referenceDate.getFullYear(),
+    referenceDate.getMonth(),
+    referenceDate.getDate()
+  );
+
+  if (normalizedRefDate > expiryDate) {
     return `Achtung (§ 63 Abs. 5 AO): Der hinterlegte ${
       clubSettings.taxExemptionType === 'feststellung_60a' ? '§ 60a-Bescheid' : 'Freistellungsbescheid'
     } vom ${normalizedDate} ist älter als ${maxYears} Jahre und wird für Spendenbescheinigungen ggf. nicht mehr anerkannt.`;
@@ -630,41 +895,7 @@ export function numberToGermanCurrencyWords(amount: number): string {
   return `---${euroWord} ${centWord}---`;
 }
 
-// --- Exporte: DocuSign Bulk-Send CSV, Auszahlungs-CSV, SEPA-Überweisungs-CSV ---
-
-/**
- * Erzeugt eine CSV-Datei für den DocuSign Massenversand (Bulk Send) offener Pauschalen.
- */
-export function generateDocuSignBulkCsv(
-  entries: DonationEntry[],
-  clubSettings: ClubInvoiceSettings
-): string {
-  const targets = entries.filter(e => e.type !== 'geldspende' && e.selected);
-  const headers = [
-    'Empfaenger::Name',
-    'Empfaenger::Email',
-    'Art',
-    'Rechtsgrundlage',
-    'Betrag',
-    'Taetigkeit',
-    'Anspruchsdatum',
-    'Verein',
-  ];
-
-  const rows = targets.map(e => [
-    sanitizeText(e.name),
-    sanitizeText(e.email),
-    DONATION_TYPE_SHORT_LABELS[e.type],
-    e.type === 'uebungsleiter' ? '§ 3 Nr. 26 EStG' : '§ 3 Nr. 26a EStG',
-    `${e.amount.toFixed(2).replace('.', ',')} EUR`,
-    sanitizeText(e.activity || DONATION_TYPE_SHORT_LABELS[e.type]),
-    formatDateToGerman(e.date),
-    sanitizeText(clubSettings.clubName),
-  ]);
-
-  const csvBody = Papa.unparse({ fields: headers, data: rows }, { delimiter: ',', quotes: true });
-  return `\uFEFF${csvBody}`;
-}
+// --- Exporte: Auszahlungs-CSV, SEPA-Überweisungs-CSV ---
 
 /**
  * Erzeugt einen Auszahlungs-Prüfbericht (CSV) für Kassenbuch & Buchhaltung.
@@ -721,7 +952,7 @@ export function generatePayoutSepaCsv(
   const exportable = entries.filter(
     e => e.status === 'auszahlung' && e.amount > 0 && isRealSepaIban(e.iban)
   );
-  const year = String(new Date().getFullYear());
+  const defaultYear = String(new Date().getFullYear());
   const senderIban = normalizeBankIdentifier(clubSettings.iban || '');
 
   if (settings.format === 'compact') {
@@ -731,7 +962,7 @@ export function generatePayoutSepaCsv(
       normalizeBankIdentifier(e.iban),
       normalizeBankIdentifier(e.bic),
       e.amount.toFixed(2).replace('.', ','),
-      formatTransferText(settings.purposePattern, e, year).slice(0, 140),
+      formatTransferText(settings.purposePattern, e, extractYearFromDate(e.billingYear) || defaultYear).slice(0, 140),
     ]);
     const csvBody = Papa.unparse({ fields: headers, data: rows }, { delimiter: ';', quotes: true });
     return `\uFEFF${csvBody}`;
@@ -747,15 +978,18 @@ export function generatePayoutSepaCsv(
     'Verwendungszweck',
   ];
 
-  const rows = exportable.map(e => [
-    formatTransferText(settings.templateNamePattern, e, year).slice(0, 70),
-    senderIban,
-    sanitizeText(e.name),
-    normalizeBankIdentifier(e.iban),
-    normalizeBankIdentifier(e.bic),
-    e.amount.toFixed(2).replace('.', ','),
-    formatTransferText(settings.purposePattern, e, year).slice(0, 140),
-  ]);
+  const rows = exportable.map(e => {
+    const entryYear = extractYearFromDate(e.billingYear) || defaultYear;
+    return [
+      formatTransferText(settings.templateNamePattern, e, entryYear).slice(0, 70),
+      senderIban,
+      sanitizeText(e.name),
+      normalizeBankIdentifier(e.iban),
+      normalizeBankIdentifier(e.bic),
+      e.amount.toFixed(2).replace('.', ','),
+      formatTransferText(settings.purposePattern, e, entryYear).slice(0, 140),
+    ];
+  });
 
   const csvBody = Papa.unparse({ fields: headers, data: rows }, { delimiter: ';', quotes: false, newline: '\n' });
   return `\uFEFF${csvBody}`;
@@ -782,7 +1016,31 @@ function fromBase64Url(encoded: string): Uint8Array {
 }
 
 export function encodeWaiverLinkPayload(payload: WaiverLinkPayload): string {
-  const json = JSON.stringify(payload);
+  const compact: Record<string, unknown> = {
+    entryId: payload.entryId,
+    name: payload.name,
+    type: payload.type,
+    amount: payload.amount,
+    clubName: payload.clubName,
+  };
+  const optionalKeys = [
+    'street',
+    'zipCity',
+    'email',
+    'iban',
+    'activity',
+    'billingYear',
+    'claimBasis',
+    'claimDate',
+    'dueDate',
+    'clubAddress',
+    'recipientEmail',
+  ] as const;
+  for (const key of optionalKeys) {
+    const val = payload[key];
+    if (val) compact[key] = val;
+  }
+  const json = JSON.stringify(compact);
   const bytes = new TextEncoder().encode(json);
   return toBase64Url(bytes);
 }
@@ -803,13 +1061,16 @@ export function buildWaiverLinkPayload(
     name: entry.name,
     street: entry.street,
     zipCity: entry.zipCity,
-    email: entry.email,
-    iban: entry.iban,
+    email: '', // Keine ungenutzte E-Mail-PII im Link-Token kodieren
+    iban: '', // Aus Datenschutzgründen keine Bankverbindung unverschlüsselt im Link-Token kodieren
     type: entry.type === 'uebungsleiter' ? 'uebungsleiter' : 'ehrenamt',
     amount: entry.amount,
     activity: entry.activity || DONATION_TYPE_SHORT_LABELS[entry.type],
+    billingYear: entry.billingYear || '',
+    claimBasis: entry.claimBasis || '',
     claimDate: entry.date,
-    clubName: clubSettings.clubName,
+    dueDate: entry.dueDate || '',
+    clubName: sanitizeText(clubSettings.clubName) || 'Schalmeienzug Ingoldingen e. V.',
     clubAddress: [clubSettings.addressLine1, clubSettings.addressLine2].filter(Boolean).join(', '),
     recipientEmail: clubSettings.waiverRecipientEmail || clubSettings.email || '',
   };
@@ -833,62 +1094,41 @@ export function buildWaiverShareUrl(
 export function buildTreasurerEmailHref(
   entry: DonationEntry,
   clubSettings: ClubInvoiceSettings,
-  mode: 'direct-link' | 'docusign',
   waiverUrl: string
 ): string {
   const artLabel = DONATION_TYPE_LABELS[entry.type];
   const amountStr = `${entry.amount.toFixed(2).replace('.', ',')} €`;
-  const subject = `${artLabel}: Erklärung zur Auszahlung oder zum Verzicht (${entry.name})`;
+  const activityPeriod = formatActivityAndPeriod(
+    entry.activity || DONATION_TYPE_SHORT_LABELS[entry.type],
+    entry.billingYear,
+    entry.date
+  );
+  const claimBasisText = formatClaimBasis(entry.claimBasis, entry.date);
+  const dueDateText = entry.dueDate?.trim() ? formatDateToGerman(entry.dueDate.trim()) : '';
+  const legalClubName = formatClubLegalName(clubSettings.clubName);
+  const subject = `${artLabel}: Erklärung zur Auszahlung oder zum Verzicht auf die Vergütung (${entry.name})`;
 
-  const actionBlock =
-    mode === 'docusign'
-      ? clubSettings.docusignPowerFormUrl
-        ? `Bitte fülle die Erklärung kurz über folgenden DocuSign-Link aus und unterschreibe digital:\n${clubSettings.docusignPowerFormUrl}`
-        : `Du erhältst in Kürze eine separate E-Mail von DocuSign zur Auswahl zwischen Auszahlung und Verzicht.`
-      : `Bitte öffne folgenden persönlichen Link, wähle „Auszahlung“ oder „Verzicht (Spende)“ aus und sende deine Rückmeldung ab:\n${waiverUrl}`;
+  const actionBlock = `Bitte öffne folgenden persönlichen Link, wähle genau eine der beiden Optionen („Auszahlung auf mein Konto“ oder „Freiwilliger Verzicht auf die Auszahlung (Rückspende)“) aus und sende deine Rückmeldung ab:\n${waiverUrl}`;
 
   const body = [
     `Hallo ${entry.name},`,
     '',
-    `für deine Tätigkeit (${entry.activity || DONATION_TYPE_SHORT_LABELS[entry.type]}) besteht für dich beim ${clubSettings.clubName} ein Anspruch auf:`,
+    `für deine Tätigkeit (${activityPeriod}) besteht für dich beim ${legalClubName} ein Anspruch auf:`,
     `• Art: ${artLabel}`,
+    `• Tätigkeit / Zeitraum: ${activityPeriod}`,
+    ...(claimBasisText !== '—' ? [`• Anspruchsgrundlage: ${claimBasisText}`] : []),
+    ...(dueDateText ? [`• Fällig am: ${dueDateText}`] : []),
     `• Betrag: ${amountStr}`,
-    entry.date ? `• Anspruchsdatum / Zeitraum: ${entry.date}` : '',
     '',
-    `Du kannst frei entscheiden, ob du dir den Betrag auszahlen lassen möchtest oder freiwillig auf die Auszahlung verzichtest (Aufwandsspende mit Spendenbescheinigung).`,
+    `Du kannst frei entscheiden, ob du dir den Betrag auszahlen lassen möchtest oder freiwillig auf die Auszahlung verzichtest (Rückspende mit Zuwendungsbestätigung).`,
     '',
     actionBlock,
     '',
     `Vielen Dank für dein Engagement!`,
     `Mit musikalischen Grüßen`,
-    `${clubSettings.clubName}`,
-  ]
-    .filter(line => line !== undefined)
-    .join('\n');
+    `${legalClubName}`,
+  ].join('\n');
 
   const recipient = encodeURIComponent(entry.email || '');
   return `mailto:${recipient}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-}
-
-export function getDocuSignTemplateText(clubSettings: ClubInvoiceSettings): string {
-  return [
-    `ERKLÄRUNG ZUR AUSZAHLUNG ODER ZUM VERZICHT (EHRENAMTS-/ÜBUNGSLEITERPAUSCHALE)`,
-    ``,
-    `Verein: ${clubSettings.clubName}, ${clubSettings.addressLine1}, ${clubSettings.addressLine2}`,
-    ``,
-    `Empfänger / Ehrenamtliche(r): [Name], [Anschrift]`,
-    `Art der Vergütung: [ ] Übungsleiterpauschale (§ 3 Nr. 26 EStG)   [ ] Ehrenamtspauschale (§ 3 Nr. 26a EStG)`,
-    `Tätigkeit / Zeitraum: [Tätigkeit]`,
-    `Vereinbarter Anspruchsbetrag: [Betrag] EUR`,
-    ``,
-    `Ich habe vor Aufnahme meiner Tätigkeit einen vereinbarten Anspruch auf die oben genannte Vergütung erworben und treffe freiwillig folgende Entscheidung:`,
-    ``,
-    `[ ] AUSZAHLUNG: Bitte überweisen Sie den Betrag auf mein Bankkonto (IBAN: ______________________).`,
-    ``,
-    `[ ] VERZICHT (AUFWANDSSPENDEN-ABZUG): Ich verzichte hiermit freiwillig, endgültig und unwiderruflich auf die Auszahlung meines fälligen Anspruchs in Höhe von [Betrag] EUR zugunsten des ${clubSettings.clubName} (${clubSettings.charitablePurpose}). Ich bitte um Ausstellung einer Zuwendungsbestätigung nach § 10b EStG.`,
-    ``,
-    `Hinweis: Ein Verzicht muss zeitnah (i. d. R. innerhalb von 3 Monaten nach Entstehung/Fälligkeit) erklärt werden.`,
-    ``,
-    `Ort, Datum: _________________________     Unterschrift: _________________________`,
-  ].join('\n');
 }

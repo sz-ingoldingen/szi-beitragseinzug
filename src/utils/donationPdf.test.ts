@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { describe, it, expect } from 'vitest';
-import { PDFDocument } from 'pdf-lib';
+import { PDFArray, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import {
   generateBatchDonationReceiptsPdf,
   generatePayoutVoucherPdf,
@@ -70,6 +71,19 @@ describe('donationPdf (BMF Anlage 3 Sammel-PDF & Belege)', () => {
         templateBytes
       )
     ).rejects.toThrow(/Anschrift/);
+
+    const missingWaiverDate = {
+      ...createDemoDonationEntries(2026)[0],
+      waiverDate: '',
+    };
+
+    await expect(
+      generateBatchDonationReceiptsPdf(
+        [missingWaiverDate],
+        DEFAULT_CLUB_INVOICE_SETTINGS,
+        templateBytes
+      )
+    ).rejects.toThrow(/Verzichtsdatum/);
   });
 
   it('erzeugt einen mehrseitigen Auszahlungsbeleg als PDF bei vielen Positionen', async () => {
@@ -89,27 +103,100 @@ describe('donationPdf (BMF Anlage 3 Sammel-PDF & Belege)', () => {
     expect(outDoc.getPageCount()).toBeGreaterThan(1);
   });
 
-  it('erzeugt die persönliche Erklärungs-PDF für Auszahlung und Verzicht', async () => {
-    const entry = createDemoDonationEntries(2026)[0];
+  const decodeStreamsFromPage = (doc: PDFDocument, pageIndex: number): string => {
+    const page = doc.getPage(pageIndex);
+    const contentsObj = page.node.lookup(PDFName.of('Contents'));
+    const streams: PDFRawStream[] = [];
+    if (contentsObj instanceof PDFArray) {
+      for (let i = 0; i < contentsObj.size(); i++) {
+        const item = doc.context.lookup(contentsObj.get(i));
+        if (item instanceof PDFRawStream) streams.push(item);
+      }
+    } else if (contentsObj instanceof PDFRawStream) {
+      streams.push(contentsObj);
+    }
+
+    const decodedParts = streams.map(stream => {
+      const filter = stream.dict.get(PDFName.of('Filter'));
+      const buf = Buffer.from(stream.contents);
+      const raw = filter ? zlib.inflateSync(buf) : buf;
+      const rawText = raw.toString('latin1');
+      const hexMatches = [...rawText.matchAll(/<([0-9A-Fa-f]+)>/g)].map(m =>
+        Buffer.from(m[1], 'hex').toString('latin1')
+      );
+      const litMatches = [...rawText.matchAll(/\(([^()]*)\)\s*Tj/g)].map(m => m[1]);
+      return [...hexMatches, ...litMatches].join('\n');
+    });
+    return decodedParts.join('\n');
+  };
+
+  it('erzeugt die persönliche Erklärungs-PDF für Auszahlung, Verzicht und Blanko inkl. aller neuen Felder', async () => {
+    const entry = createDemoDonationEntries(2026).find(e => e.id === 'demo-5')!;
     const payload = buildWaiverLinkPayload(entry, DEFAULT_CLUB_INVOICE_SETTINGS);
 
+    const extractPageContent = async (bytes: Uint8Array): Promise<string> => {
+      const doc = await PDFDocument.load(bytes);
+      expect(doc.getPageCount()).toBe(1);
+      return decodeStreamsFromPage(doc, 0);
+    };
+
     const waiverBytes = await generateWaiverChoicePdf(payload, 'verzicht', {
-      street: 'Vorstandsweg 1',
+      street: 'Beispielweg 3',
       zipCity: '88456 Ingoldingen',
       iban: '',
-      signedDate: '04.12.2026',
+      signedDate: '06.12.2026',
+      signedPlace: 'Ingoldingen',
     });
-    const waiverDoc = await PDFDocument.load(waiverBytes);
-    expect(waiverDoc.getPageCount()).toBe(1);
+    const waiverText = await extractPageContent(waiverBytes);
+    expect(waiverText).toContain('Erklärung zur Auszahlung oder zum Verzicht auf die Vergütung');
+    expect(waiverText).toContain('1. Vorstand / 2026');
+    expect(waiverText).toContain('Ausschussbeschluss vom 23.11.2026');
+    expect(waiverText).not.toContain('Fällig am:');
+    expect(waiverText).toContain('960,00');
+    expect(waiverText).toContain('Auszahlung auf mein Konto');
+    expect(waiverText).toContain('Freiwilliger Verzicht auf die Auszahlung (Rückspende)');
+    expect(waiverText).toContain('Schalmeienzug Ingoldingen e. V.');
+    expect(waiverText).toContain('Ich verzichte freiwillig und in voller Höhe auf die Auszahlung');
+    expect(waiverText).toContain('Ingoldingen, 06.12.2026');
+    expect(waiverText).toContain('Unterschrift berechtigte Person');
+    expect(waiverText).toContain('Annahme durch den Verein');
+    expect(waiverText).toContain('Der Schalmeienzug Ingoldingen e. V. nimmt den Verzicht an.');
+    expect(waiverText).toContain('Unterschrift für den Verein');
 
-    const payoutBytes = await generateWaiverChoicePdf(payload, 'auszahlung', {
-      street: 'Vorstandsweg 1',
+    // Mit hinterlegtem Fälligkeitsdatum und Auswahl "Auszahlung" (kein Annahme-Block!)
+    const entryWithDue = createDemoDonationEntries(2026).find(e => e.id === 'demo-3')!;
+    const payloadWithDue = buildWaiverLinkPayload(entryWithDue, DEFAULT_CLUB_INVOICE_SETTINGS);
+    const payoutBytes = await generateWaiverChoicePdf(payloadWithDue, 'auszahlung', {
+      street: 'Musterstraße 1',
       zipCity: '88456 Ingoldingen',
-      iban: 'DE93100000000000000003',
-      signedDate: '04.12.2026',
+      iban: 'DE89370400440532013000',
+      signedDate: '06.12.2026',
     });
-    const payoutDoc = await PDFDocument.load(payoutBytes);
-    expect(payoutDoc.getPageCount()).toBe(1);
+    const payoutText = await extractPageContent(payoutBytes);
+    expect(payoutText).toContain('Fällig am:');
+    expect(payoutText).toContain('31.12.2026');
+    expect(payoutText).toContain('Auszahlung auf mein Konto');
+    expect(payoutText).toContain('DE89370400440532013000');
+    expect(payoutText).toContain('06.12.2026');
+    expect(payoutText).not.toContain('Annahme durch den Verein');
+
+    // Blanko-PDF (beide Optionen leer, interaktive Einfachauswahl, kein vorgefülltes Unterschriftsdatum, Annahme-Block für Papier-Verzicht)
+    const blankBytes = await generateWaiverChoicePdf(payload, null, {
+      street: 'Beispielweg 3',
+      zipCity: '88456 Ingoldingen',
+      iban: '',
+      signedDate: '',
+    });
+    const blankText = await extractPageContent(blankBytes);
+    expect(blankText).toContain('Auszahlung auf mein Konto');
+    expect(blankText).toContain('Freiwilliger Verzicht auf die Auszahlung (Rückspende)');
+    expect(blankText).toContain('Annahme durch den Verein (nur bei Auswahl "Verzicht")');
+    expect(blankText).not.toContain('06.12.2026');
+
+    const blankDoc = await PDFDocument.load(blankBytes);
+    const decisionGroup = blankDoc.getForm().getRadioGroup('entscheidung');
+    expect(decisionGroup.getSelected()).toBeUndefined();
+    expect(decisionGroup.getOptions()).toEqual(['auszahlung', 'verzicht']);
   });
 
   it('bereinigt Nicht-WinAnsi-Sonderzeichen sicher für Standard-PDF-Schriften (inkl. Zeilenumbrüchen)', () => {
@@ -135,5 +222,64 @@ describe('donationPdf (BMF Anlage 3 Sammel-PDF & Belege)', () => {
     );
     const outDoc = await PDFDocument.load(outBytes);
     expect(outDoc.getPageCount()).toBe(1);
+  });
+
+  it('bricht extrem lange Zahlwörter (z. B. 777.777,77 €) ohne horizontalen Überlauf um und schützt Auszahlungsbeleg-Seitenränder', async () => {
+    const templateBytes = fs.readFileSync(templatePath);
+    const bigEntry = {
+      ...createDemoDonationEntries(2026)[0],
+      amount: 777777.77,
+    };
+    const longPurposeSettings = {
+      ...DEFAULT_CLUB_INVOICE_SETTINGS,
+      charitablePurpose:
+        'Förderung von Kunst und Kultur, Jugendbildung sowie des traditionellen Brauchtums',
+    };
+
+    const receiptBytes = await generateBatchDonationReceiptsPdf(
+      [bigEntry],
+      longPurposeSettings,
+      templateBytes,
+      '04.12.2026'
+    );
+    const receiptDoc = await PDFDocument.load(receiptBytes);
+    expect(receiptDoc.getPageCount()).toBe(1);
+    const receiptText = decodeStreamsFromPage(receiptDoc, 0);
+    expect(receiptText).toContain('siebenundsiebzig');
+    expect(receiptText).toContain('Cent---');
+
+    // 23 Einträge bei Auszahlungsbeleg führen dazu, dass der Abschlussblock auf eine neue Seite umbricht statt am unteren Rand zu kleben
+    const basePayout = createDemoDonationEntries(2026).find(e => e.status === 'auszahlung')!;
+    const boundaryEntries = Array.from({ length: 23 }, (_, idx) => ({
+      ...basePayout,
+      id: `b-${idx}`,
+      name: `WWWWWWWWWWWWWWWWWWWWWWWWWWWW ${idx + 1}`,
+      activity: 'Sehr lange Tätigkeitsbeschreibung für Auszahlungsbeleg mit vielen Wörtern',
+    }));
+    const voucherBytes = await generatePayoutVoucherPdf(
+      boundaryEntries,
+      DEFAULT_CLUB_INVOICE_SETTINGS,
+      '04.12.2026'
+    );
+    const voucherDoc = await PDFDocument.load(voucherBytes);
+    expect(voucherDoc.getPageCount()).toBe(2);
+    const page2Text = decodeStreamsFromPage(voucherDoc, 1);
+    expect(page2Text).toContain('Gesamtsumme Auszahlungen:');
+    expect(page2Text).toContain('Auszahlung geprüft');
+
+    // Lange Vereinsanschrift im Direkt-Link-PDF bricht sauber um
+    const longPayload = {
+      ...buildWaiverLinkPayload(basePayout, DEFAULT_CLUB_INVOICE_SETTINGS),
+      clubName: 'Sehr langer Musik- und Schalmeienverein Ingoldingen-Winterstettenstadt e.V.',
+      clubAddress: 'Sehr lange Vereinsgeschäftsstelle Straße Nummer 123a, 88456 Ingoldingen im Landkreis Biberach',
+    };
+    const choiceBytes = await generateWaiverChoicePdf(longPayload, null, {
+      street: 'Testweg 1',
+      zipCity: '88456 Ingoldingen',
+      iban: '',
+      signedDate: '',
+    });
+    const choiceDoc = await PDFDocument.load(choiceBytes);
+    expect(choiceDoc.getPageCount()).toBe(1);
   });
 });

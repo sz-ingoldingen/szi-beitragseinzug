@@ -21,8 +21,14 @@ export interface DonationEntry {
   type: DonationEntryType;
   amount: number;
   activity: string;
-  /** Tag des Spendeneingangs (bei Geldspende) bzw. Anspruchs-/Fälligkeitsdatum (bei Pauschalen) */
+  /** Abrechnungsjahr / Zeitraum bei Pauschalen (z. B. "2026") */
+  billingYear?: string;
+  /** Anspruchsgrundlage bei Pauschalen (z. B. "Ausschussbeschluss", "Übungsleitervertrag") */
+  claimBasis?: string;
+  /** Tag des Spendeneingangs (bei Geldspende) bzw. Datum der Anspruchsgrundlage (bei Pauschalen) */
   date: string;
+  /** Optionales tatsächliches Fälligkeitsdatum (bei Pauschalen nur befüllen, wenn vereinbart) */
+  dueDate?: string;
   /** Datum der unterschriebenen Verzichtserklärung (für Zuwendungsbestätigung als Tag der Zuwendung) */
   waiverDate: string;
   status: DonationWorkflowStatus;
@@ -48,6 +54,16 @@ export const ALLOWANCE_LIMITS_2026: Record<'uebungsleiter' | 'ehrenamt', number>
   uebungsleiter: 3300, // § 3 Nr. 26 EStG ab 01.01.2026
   ehrenamt: 960,       // § 3 Nr. 26a EStG ab 01.01.2026
 };
+
+export const CLAIM_BASIS_PRESETS: string[] = [
+  'Ausschussbeschluss',
+  'Vorstandsbeschluss',
+  'Generalversammlungsbeschluss',
+  'Übungsleitervertrag',
+  'Ehrenamtsvertrag',
+  'Honorarvertrag',
+  'Einzelvereinbarung',
+];
 
 export const DONATION_TYPE_LABELS: Record<DonationEntryType, string> = {
   uebungsleiter: 'Übungsleiterpauschale (§ 3 Nr. 26 EStG)',
@@ -81,7 +97,10 @@ export const donationEntrySchema = z.object({
   type: z.enum(['uebungsleiter', 'ehrenamt', 'geldspende']),
   amount: z.number().nonnegative(),
   activity: z.string().default(''),
+  billingYear: z.string().default(''),
+  claimBasis: z.string().default(''),
   date: z.string().default(''),
+  dueDate: z.string().default(''),
   waiverDate: z.string().default(''),
   status: z.enum(['entwurf', 'versendet', 'auszahlung', 'verzicht', 'bereit', 'erledigt']),
   selected: z.boolean().default(true),
@@ -104,7 +123,10 @@ export const waiverLinkPayloadSchema = z.object({
   type: z.enum(['uebungsleiter', 'ehrenamt']),
   amount: z.number().positive(),
   activity: z.string().default(''),
+  billingYear: z.string().default(''),
+  claimBasis: z.string().default(''),
   claimDate: z.string().default(''),
+  dueDate: z.string().default(''),
   clubName: z.string().min(1),
   clubAddress: z.string().default(''),
   recipientEmail: z.string().default(''),

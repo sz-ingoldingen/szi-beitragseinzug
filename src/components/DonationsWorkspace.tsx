@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  CLAIM_BASIS_PRESETS,
   DONATION_STATUS_LABELS,
   DONATION_TYPE_LABELS,
   DONATION_TYPE_SHORT_LABELS,
@@ -33,10 +34,13 @@ import {
   computeAllowanceLimitWarnings,
   createDonationEntryId,
   enrichDonationEntriesFromMembers,
+  getClubSettingsReceiptErrors,
+  getEntryReceiptErrors,
   getReceiptValidationErrors,
   getTaxExemptionValidityWarning,
   isRealSepaIban,
   isReceiptEligible,
+  pruneGeneratedReceiptIds,
 } from '../utils/donationParser';
 import { createDemoDonationEntries } from '../utils/donationSampleData';
 import {
@@ -80,6 +84,7 @@ export function DonationsWorkspace({
   const [isPasteModalOpen, setIsPasteModalOpen] = useState<boolean>(false);
   const [pasteInitialText, setPasteInitialText] = useState<string>('');
   const [isSendModalOpen, setIsSendModalOpen] = useState<boolean>(false);
+  const [sendFocusEntryId, setSendFocusEntryId] = useState<string | null>(null);
   const [isPayoutModalOpen, setIsPayoutModalOpen] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isGeneratingBatchPdf, setIsGeneratingBatchPdf] = useState<boolean>(false);
@@ -90,6 +95,7 @@ export function DonationsWorkspace({
 
   useEffect(() => {
     saveDonationEntries(entries);
+    setLastGeneratedReceiptIds(prev => pruneGeneratedReceiptIds(prev, entries));
   }, [entries]);
 
   useEffect(() => {
@@ -107,6 +113,11 @@ export function DonationsWorkspace({
     }
     toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 5000);
   };
+
+  const clubReceiptErrors = useMemo(
+    () => getClubSettingsReceiptErrors(clubSettings),
+    [clubSettings]
+  );
 
   const taxValidityWarning = useMemo(
     () => getTaxExemptionValidityWarning(clubSettings),
@@ -133,6 +144,8 @@ export function DonationsWorkspace({
       return (
         e.name.toLowerCase().includes(q) ||
         e.activity.toLowerCase().includes(q) ||
+        (e.billingYear || '').toLowerCase().includes(q) ||
+        (e.claimBasis || '').toLowerCase().includes(q) ||
         e.email.toLowerCase().includes(q) ||
         e.notes.toLowerCase().includes(q) ||
         DONATION_TYPE_SHORT_LABELS[e.type].toLowerCase().includes(q)
@@ -185,7 +198,7 @@ export function DonationsWorkspace({
   };
 
   const handleAddBlankRow = () => {
-    const today = formatDateGerman(new Date());
+    const now = new Date();
     const newRow: DonationEntry = {
       id: createDonationEntryId(),
       name: '',
@@ -197,7 +210,10 @@ export function DonationsWorkspace({
       type: 'ehrenamt',
       amount: 0,
       activity: '',
-      date: today,
+      billingYear: String(now.getFullYear()),
+      claimBasis: '',
+      date: '',
+      dueDate: '',
       waiverDate: '',
       status: 'entwurf',
       selected: true,
@@ -218,6 +234,9 @@ export function DonationsWorkspace({
             next.status = 'bereit';
           } else if (patch.type !== 'geldspende' && row.status === 'bereit') {
             next.status = 'entwurf';
+          }
+          if (patch.type !== 'geldspende' && !next.billingYear) {
+            next.billingYear = String(new Date().getFullYear());
           }
         }
         // Beim Wechsel auf "Verzicht" Verzichtsdatum vorbelegen, falls noch leer
@@ -318,11 +337,28 @@ export function DonationsWorkspace({
       return;
     }
 
+    if (clubReceiptErrors.length > 0) {
+      setShowSettingsPanel(true);
+      showToast(
+        'error',
+        `Vereins- & Finanzamtsdaten unvollständig: ${clubReceiptErrors.join(', ')}.`
+      );
+      return;
+    }
+
+    if (
+      taxValidityWarning &&
+      !window.confirm(`${taxValidityWarning}\n\nTrotzdem Sammel-PDF erstellen?`)
+    ) {
+      setShowSettingsPanel(true);
+      return;
+    }
+
     const invalid = selectedReceiptEntries.filter(
-      e => getReceiptValidationErrors(e, clubSettings).length > 0
+      e => getEntryReceiptErrors(e).length > 0
     );
     if (invalid.length > 0) {
-      const firstErrors = getReceiptValidationErrors(invalid[0], clubSettings).join(', ');
+      const firstErrors = getEntryReceiptErrors(invalid[0]).join(', ');
       setExpandedIds(prev => {
         const next = new Set(prev);
         invalid.forEach(item => next.add(item.id));
@@ -361,7 +397,12 @@ export function DonationsWorkspace({
       document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(url), 0);
 
-      setLastGeneratedReceiptIds(selectedReceiptEntries.map(e => e.id));
+      setLastGeneratedReceiptIds(
+        pruneGeneratedReceiptIds(
+          selectedReceiptEntries.map(e => e.id),
+          entries
+        )
+      );
       showToast(
         'success',
         `Sammel-PDF mit ${selectedReceiptEntries.length} Spendenbescheinigung(en) erstellt – jetzt ausdrucken & handschriftlich unterschreiben!`
@@ -377,7 +418,7 @@ export function DonationsWorkspace({
   const handleMarkGeneratedAsDone = () => {
     const idSet = new Set(lastGeneratedReceiptIds);
     setEntries(prev =>
-      prev.map(e => (idSet.has(e.id) ? { ...e, status: 'erledigt' } : e))
+      prev.map(e => (idSet.has(e.id) && isReceiptEligible(e) ? { ...e, status: 'erledigt' } : e))
     );
     setLastGeneratedReceiptIds([]);
     showToast('success', 'Erstellte Spendenbescheinigungen als „Bescheinigt / Erledigt“ markiert.');
@@ -422,7 +463,7 @@ export function DonationsWorkspace({
             </span>
           </h2>
           <p className="text-xs text-stone-500 mt-0.5">
-            Tabelle erfassen oder aus Excel einfügen → Erklärung per Link/DocuSign verschicken → Rückmeldung setzen → Sammel-PDF oder Auszahlungs-CSV exportieren.
+            Tabelle erfassen oder aus Excel einfügen → Erklärung per Direkt-Link verschicken → Rückmeldung setzen → Sammel-PDF oder Auszahlungs-CSV exportieren.
           </p>
         </div>
 
@@ -561,6 +602,27 @@ export function DonationsWorkspace({
               <X className="w-4 h-4" />
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Warnbanner bei fehlenden oder abgelaufenen Stammdaten wenn Panel eingeklappt ist */}
+      {!showSettingsPanel && (clubReceiptErrors.length > 0 || taxValidityWarning) && (
+        <div className="rounded-xl p-3.5 text-xs border bg-amber-50 border-amber-300 text-amber-900 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <span>
+              {clubReceiptErrors.length > 0
+                ? `Stammdaten unvollständig (${clubReceiptErrors.join(', ')}).`
+                : taxValidityWarning}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowSettingsPanel(true)}
+            className="px-3 py-1.5 rounded-lg bg-amber-200/80 hover:bg-amber-200 text-amber-950 font-bold cursor-pointer shrink-0"
+          >
+            Stammdaten prüfen
+          </button>
         </div>
       )}
 
@@ -748,8 +810,8 @@ export function DonationsWorkspace({
                     <th className="py-2.5 px-2 min-w-[180px]">Name & Hinweise</th>
                     <th className="py-2.5 px-2 min-w-[175px]">Art</th>
                     <th className="py-2.5 px-2 w-28 text-right">Betrag (€)</th>
-                    <th className="py-2.5 px-2 min-w-[180px]">Tätigkeit / Zweck</th>
-                    <th className="py-2.5 px-2 min-w-[130px]">Datum / Verzicht</th>
+                    <th className="py-2.5 px-2 min-w-[230px]">Tätigkeit / Zeitraum & Grundlage</th>
+                    <th className="py-2.5 px-2 min-w-[135px]">Datum / Verzicht</th>
                     <th className="py-2.5 px-2 min-w-[175px]">Status / Rückmeldung</th>
                     <th className="py-2.5 px-3 text-right w-24">Aktionen</th>
                   </tr>
@@ -765,9 +827,18 @@ export function DonationsWorkspace({
                   {filteredEntries.map(entry => {
                     const isExpanded = expandedIds.has(entry.id);
                     const receiptErrors = isReceiptEligible(entry)
-                      ? getReceiptValidationErrors(entry, clubSettings)
+                      ? getEntryReceiptErrors(entry)
                       : [];
                     const missingAddress = !entry.street.trim() || !entry.zipCity.trim();
+                    const missingWaiverDate =
+                      entry.type !== 'geldspende' &&
+                      (entry.status === 'verzicht' || entry.status === 'erledigt') &&
+                      !entry.waiverDate.trim();
+                    const extraReceiptErrors = receiptErrors.filter(
+                      err =>
+                        !(missingAddress && err === 'Vollständige Anschrift fehlt') &&
+                        !(missingWaiverDate && err === 'Verzichtsdatum fehlt')
+                    );
                     const missingPayoutIban =
                       entry.status === 'auszahlung' && !isRealSepaIban(entry.iban);
                     const limitWarning = allowanceWarnings[entry.id];
@@ -806,6 +877,16 @@ export function DonationsWorkspace({
                                   Anschrift fehlt
                                 </button>
                               )}
+                              {entry.type !== 'geldspende' && !(entry.claimBasis || '').trim() && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleExpand(entry.id)}
+                                  className="text-[10px] bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded cursor-pointer"
+                                  title="Anspruchsgrundlage (z. B. Ausschussbeschluss oder Vertrag) ergänzen"
+                                >
+                                  Grundlage fehlt
+                                </button>
+                              )}
                               {missingPayoutIban && (
                                 <button
                                   type="button"
@@ -824,22 +905,20 @@ export function DonationsWorkspace({
                                   Freibetrag!
                                 </span>
                               )}
-                              {entry.type !== 'geldspende' &&
-                                entry.status === 'verzicht' &&
-                                !entry.waiverDate.trim() && (
-                                  <span
-                                    className="text-[10px] bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded"
-                                    title="Für Aufwandsspenden ist das Datum der Verzichtserklärung steuerlich maßgeblich (aktuell Fallback auf Anspruchsdatum)."
-                                  >
-                                    Verzichtsdatum prüfen
-                                  </span>
-                                )}
-                              {receiptErrors.length > 0 && !missingAddress && (
+                              {missingWaiverDate && (
+                                <span
+                                  className="text-[10px] bg-rose-50 text-rose-700 border border-rose-200 px-1.5 py-0.5 rounded"
+                                  title="Für Aufwandsspenden ist das Datum der unterschriebenen Verzichtserklärung steuerlich als Tag der Zuwendung zwingend erforderlich."
+                                >
+                                  Verzichtsdatum fehlt
+                                </span>
+                              )}
+                              {extraReceiptErrors.length > 0 && (
                                 <span
                                   className="text-[10px] bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded"
-                                  title={receiptErrors.join(', ')}
+                                  title={extraReceiptErrors.join(', ')}
                                 >
-                                  {receiptErrors[0]}
+                                  {extraReceiptErrors[0]}
                                 </span>
                               )}
                             </div>
@@ -884,20 +963,49 @@ export function DonationsWorkspace({
                             />
                           </td>
 
-                          {/* Tätigkeit */}
-                          <td className="py-2 px-2">
+                          {/* Tätigkeit / Zeitraum & Anspruchsgrundlage */}
+                          <td className="py-2 px-2 space-y-1">
                             <input
                               type="text"
                               value={entry.activity}
                               onChange={e =>
                                 handleUpdateRow(entry.id, { activity: e.target.value })
                               }
-                              placeholder="Tätigkeit / Verwendungszweck"
+                              placeholder={
+                                entry.type === 'geldspende'
+                                  ? 'Verwendungszweck'
+                                  : 'Tätigkeit (z. B. 1. Vorstand)'
+                              }
                               className="w-full p-1.5 border border-stone-200 rounded-lg bg-white"
                             />
+                            {entry.type !== 'geldspende' && (
+                              <div className="flex gap-1">
+                                <input
+                                  type="text"
+                                  value={entry.billingYear || ''}
+                                  onChange={e =>
+                                    handleUpdateRow(entry.id, { billingYear: e.target.value })
+                                  }
+                                  placeholder="Jahr"
+                                  title="Abrechnungsjahr / Zeitraum (z. B. 2026)"
+                                  className="w-16 font-mono p-1 border border-stone-200 rounded-lg bg-stone-50 focus:bg-white text-[11px]"
+                                />
+                                <input
+                                  type="text"
+                                  list="szi-claim-basis-presets"
+                                  value={entry.claimBasis || ''}
+                                  onChange={e =>
+                                    handleUpdateRow(entry.id, { claimBasis: e.target.value })
+                                  }
+                                  placeholder="Anspruchsgrundlage"
+                                  title="Beschluss oder Vertrag (z. B. Ausschussbeschluss, Übungsleitervertrag)"
+                                  className="flex-1 min-w-0 p-1 border border-stone-200 rounded-lg bg-stone-50 focus:bg-white text-[11px]"
+                                />
+                              </div>
+                            )}
                           </td>
 
-                          {/* Datum / Verzichtsdatum */}
+                          {/* Datum / Fälligkeit / Verzichtsdatum */}
                           <td className="py-2 px-2 space-y-1">
                             <input
                               type="text"
@@ -909,10 +1017,18 @@ export function DonationsWorkspace({
                               title={
                                 entry.type === 'geldspende'
                                   ? 'Tag des Spendeneingangs'
-                                  : 'Anspruchs- / Beschlussdatum'
+                                  : 'Datum von Beschluss oder Vertrag (Anspruchsgrundlage)'
                               }
                               className="w-full font-mono p-1.5 border border-stone-200 rounded-lg bg-white text-[11px]"
                             />
+                            {entry.type !== 'geldspende' && (entry.dueDate || '').trim() && (
+                              <div
+                                className="text-[10px] font-mono text-stone-600 px-1"
+                                title="Hinterlegtes Fälligkeitsdatum (erscheint als „Fällig am“)"
+                              >
+                                Fällig: {entry.dueDate}
+                              </div>
+                            )}
                             {entry.type !== 'geldspende' &&
                               (entry.status === 'verzicht' || entry.status === 'erledigt') && (
                                 <input
@@ -994,9 +1110,12 @@ export function DonationsWorkspace({
                               {entry.type !== 'geldspende' && (
                                 <button
                                   type="button"
-                                  onClick={() => setIsSendModalOpen(true)}
+                                  onClick={() => {
+                                    setSendFocusEntryId(entry.id);
+                                    setIsSendModalOpen(true);
+                                  }}
                                   className="p-1.5 rounded-lg text-[#7042A6] hover:bg-[#F7F3FB] cursor-pointer"
-                                  title="Erklärungs-Link / DocuSign versenden"
+                                  title="Persönlichen Direkt-Link versenden"
                                 >
                                   <Link2 className="w-4 h-4" />
                                 </button>
@@ -1060,7 +1179,7 @@ export function DonationsWorkspace({
                                 </div>
                                 <div>
                                   <label className="block text-[10px] font-semibold text-stone-500 mb-0.5">
-                                    E-Mail (für Link / DocuSign)
+                                    E-Mail (für Direkt-Link)
                                   </label>
                                   <input
                                     type="email"
@@ -1096,11 +1215,72 @@ export function DonationsWorkspace({
                                     onChange={e =>
                                       handleUpdateRow(entry.id, { notes: e.target.value })
                                     }
-                                    placeholder="z. B. DocuSign am 15.11. erhalten"
+                                    placeholder="z. B. Verzicht per PDF am 15.11. erhalten"
                                     className="w-full p-1.5 border border-stone-300 rounded-lg bg-white text-xs"
                                   />
                                 </div>
                               </div>
+                              {entry.type !== 'geldspende' && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs mt-2.5 pt-2.5 border-t border-stone-200/70">
+                                  <div>
+                                    <label className="block text-[10px] font-semibold text-stone-500 mb-0.5">
+                                      Abrechnungsjahr / Zeitraum
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={entry.billingYear || ''}
+                                      onChange={e =>
+                                        handleUpdateRow(entry.id, { billingYear: e.target.value })
+                                      }
+                                      placeholder="z. B. 2026"
+                                      className="w-full p-1.5 border border-stone-300 rounded-lg bg-white font-mono text-xs"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-semibold text-stone-500 mb-0.5">
+                                      Anspruchsgrundlage (Beschluss / Vertrag)
+                                    </label>
+                                    <input
+                                      type="text"
+                                      list="szi-claim-basis-presets"
+                                      value={entry.claimBasis || ''}
+                                      onChange={e =>
+                                        handleUpdateRow(entry.id, { claimBasis: e.target.value })
+                                      }
+                                      placeholder="z. B. Ausschussbeschluss"
+                                      className="w-full p-1.5 border border-stone-300 rounded-lg bg-white text-xs"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-semibold text-stone-500 mb-0.5">
+                                      Datum Beschluss / Vertrag
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={entry.date}
+                                      onChange={e =>
+                                        handleUpdateRow(entry.id, { date: e.target.value })
+                                      }
+                                      placeholder="TT.MM.JJJJ"
+                                      className="w-full p-1.5 border border-stone-300 rounded-lg bg-white font-mono text-xs"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-semibold text-stone-500 mb-0.5">
+                                      Fällig am (optional, nur falls vereinbart)
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={entry.dueDate || ''}
+                                      onChange={e =>
+                                        handleUpdateRow(entry.id, { dueDate: e.target.value })
+                                      }
+                                      placeholder="TT.MM.JJJJ (leer lassen wenn offen)"
+                                      className="w-full p-1.5 border border-stone-300 rounded-lg bg-white font-mono text-xs"
+                                    />
+                                  </div>
+                                </div>
+                              )}
                             </td>
                           </tr>
                         )}
@@ -1128,11 +1308,14 @@ export function DonationsWorkspace({
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setIsSendModalOpen(true)}
+                  onClick={() => {
+                    setSendFocusEntryId(null);
+                    setIsSendModalOpen(true);
+                  }}
                   className="border border-[#572986] hover:bg-[#361B2E] text-[#E4D5F7] font-semibold px-4 py-2.5 rounded-xl text-xs sm:text-sm flex items-center gap-2 cursor-pointer"
                 >
                   <Send className="w-4 h-4 text-[#AC8AD7]" />
-                  <span>Erklärung versenden (Link / DocuSign)</span>
+                  <span>Erklärung versenden (Direkt-Link)</span>
                 </button>
 
                 <button
@@ -1164,6 +1347,12 @@ export function DonationsWorkspace({
       )}
 
       {/* Modals */}
+      <datalist id="szi-claim-basis-presets">
+        {CLAIM_BASIS_PRESETS.map(preset => (
+          <option key={preset} value={preset} />
+        ))}
+      </datalist>
+
       <DonationPasteModal
         isOpen={isPasteModalOpen}
         onClose={() => setIsPasteModalOpen(false)}
@@ -1173,11 +1362,14 @@ export function DonationsWorkspace({
 
       <DonationSendModal
         isOpen={isSendModalOpen}
-        onClose={() => setIsSendModalOpen(false)}
+        onClose={() => {
+          setIsSendModalOpen(false);
+          setSendFocusEntryId(null);
+        }}
         entries={entries}
         clubSettings={clubSettings}
+        focusEntryId={sendFocusEntryId}
         onMarkAsSent={handleMarkAsSent}
-        onDownloadCsv={onDownloadCsv}
       />
 
       <PayoutExportModal

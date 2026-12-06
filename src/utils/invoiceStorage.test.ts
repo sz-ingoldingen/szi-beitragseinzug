@@ -43,11 +43,13 @@ describe('invoiceStorage & Invoice Helpers', () => {
       clubName: null,
       defaultPaymentTermDays: 'ungueltig',
       taxOfficeName: 'Finanzamt Test',
+      docusignPowerFormUrl: 'https://na4.docusign.net/legacy',
     });
     const sanitized = loadClubInvoiceSettings();
     expect(sanitized.clubName).toBe(DEFAULT_CLUB_INVOICE_SETTINGS.clubName);
     expect(sanitized.defaultPaymentTermDays).toBe(14);
     expect(sanitized.taxOfficeName).toBe('Finanzamt Test');
+    expect('docusignPowerFormUrl' in sanitized).toBe(false);
   });
 
   it('speichert und lädt angepasste Einstellungen', () => {

@@ -8,6 +8,10 @@ import {
 import { ClubInvoiceSettings } from '../types/invoice';
 import { formatDateGerman } from './invoiceStorage';
 import {
+  formatActivityAndPeriod,
+  formatClaimBasis,
+  formatClubLegalName,
+  formatWaiverDeclarationText,
   getReceiptValidationErrors,
   numberToGermanCurrencyWords,
 } from './donationParser';
@@ -46,10 +50,59 @@ function drawCheckboxCross(
   page.drawLine({ start: { x: x1, y: y2 }, end: { x: x2, y: y1 }, thickness: 1.1, color });
 }
 
+function drawCheckbox(
+  page: PDFPage,
+  x: number,
+  y: number,
+  size: number,
+  checked: boolean
+): void {
+  page.drawRectangle({
+    x,
+    y,
+    width: size,
+    height: size,
+    borderWidth: 1,
+    borderColor: rgb(0, 0, 0),
+    color: rgb(1, 1, 1),
+  });
+  if (checked) {
+    drawCheckboxCross(page, x + 1.5, x + size - 1.5, y + 1.5, y + size - 1.5, 0);
+  }
+}
+
+function truncateToWidth(text: string, font: PDFFont, size: number, maxWidth: number): string {
+  let clean = sanitizeForWinAnsi(text).trim();
+  if (!clean) return '';
+  if (font.widthOfTextAtSize(clean, size) <= maxWidth) return clean;
+  while (clean.length > 1 && font.widthOfTextAtSize(`${clean}...`, size) > maxWidth) {
+    clean = clean.slice(0, -1);
+  }
+  return `${clean.trim()}...`;
+}
+
+function splitLongWord(word: string, font: PDFFont, size: number, maxWidth: number): string[] {
+  if (font.widthOfTextAtSize(word, size) <= maxWidth) return [word];
+  const parts: string[] = [];
+  let rest = word;
+  while (rest.length > 1 && font.widthOfTextAtSize(rest, size) > maxWidth) {
+    let cut = rest.length - 1;
+    while (cut > 1 && font.widthOfTextAtSize(`${rest.slice(0, cut)}-`, size) > maxWidth) {
+      cut--;
+    }
+    parts.push(`${rest.slice(0, cut)}-`);
+    rest = rest.slice(cut);
+  }
+  if (rest) parts.push(rest);
+  return parts;
+}
+
 function wrapWords(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
   const clean = sanitizeForWinAnsi(text).trim();
   if (!clean) return [];
-  const words = clean.split(/\s+/);
+  const words = clean
+    .split(/\s+/)
+    .flatMap(word => splitLongWord(word, font, size, maxWidth));
   const lines: string[] = [];
   let current = '';
 
@@ -77,6 +130,7 @@ function drawWrappedText(
     font: PDFFont;
     size: number;
     maxLines?: number;
+    color?: ReturnType<typeof rgb>;
   }
 ): number {
   const lines = wrapWords(text, options.font, options.size, options.maxWidth);
@@ -87,7 +141,7 @@ function drawWrappedText(
       y: options.y - idx * options.lineHeight,
       font: options.font,
       size: options.size,
-      color: rgb(0, 0, 0),
+      color: options.color ?? rgb(0, 0, 0),
     });
   });
   return limited.length;
@@ -219,7 +273,7 @@ export function fillOfficialMoneyDonationPage(
 ): void {
   const isWaiver = entry.type !== 'geldspende';
   const effectiveDate = formatDateToGerman(
-    isWaiver ? entry.waiverDate || entry.date : entry.date
+    isWaiver ? entry.waiverDate : entry.date
   );
   const amountDigits = `${entry.amount.toFixed(2).replace('.', ',')} EUR`;
   const amountWords = numberToGermanCurrencyWords(entry.amount);
@@ -286,8 +340,8 @@ export function fillOfficialMoneyDonationPage(
     maxWidth: 142,
     font: fontRegular,
     preferredSize: 8.2,
-    minSize: 5.0,
-    maxLines: 3,
+    minSize: 4.2,
+    maxLines: 4,
   });
   page.drawText(sanitizeForWinAnsi(effectiveDate), {
     x: 395,
@@ -308,7 +362,10 @@ export function fillOfficialMoneyDonationPage(
   const faShort = stripFinanzamtPrefix(clubSettings.taxOfficeName);
   const purposeInline = stripFoerderungPrefix(clubSettings.charitablePurpose);
   const purposeAfterWirFoerdern = formatPurposeAfterWirFoerdern(clubSettings.charitablePurpose);
-  const stNr = clubSettings.taxOfficeNumber || clubSettings.taxNumber;
+  const stNr = (
+    clubSettings.taxOfficeNumber ||
+    clubSettings.taxNumber.replace(/^\s*steuernummer\s*:?\s*/i, '').split(/\s+\(/)[0]
+  ).trim();
   const bescheidDate = formatDateToGerman(clubSettings.taxExemptionDate);
 
   if (clubSettings.taxExemptionType === 'freistellung') {
@@ -319,7 +376,7 @@ export function fillOfficialMoneyDonationPage(
       width: 155,
       font: fontRegular,
       preferredSize: 7.4,
-      minSize: 5.2,
+      minSize: 4.3,
     });
     drawOverDottedField(page, faShort, {
       x: 433,
@@ -334,7 +391,7 @@ export function fillOfficialMoneyDonationPage(
       width: 48,
       font: fontRegular,
       preferredSize: 7.2,
-      minSize: 5.5,
+      minSize: 4.5,
     });
     drawOverDottedField(page, bescheidDate, {
       x: 183.5,
@@ -368,7 +425,7 @@ export function fillOfficialMoneyDonationPage(
       width: 39,
       font: fontRegular,
       preferredSize: 7.0,
-      minSize: 5.2,
+      minSize: 4.3,
     });
     drawOverDottedField(page, bescheidDate, {
       x: 219.5,
@@ -526,7 +583,7 @@ export async function generatePayoutVoucherPdf(
 
   let total = 0;
   for (const entry of payoutEntries) {
-    if (y < 130) {
+    if (y < 140) {
       pageNum++;
       page = doc.addPage([pageWidth, pageHeight]);
       drawHeader(page, pageNum);
@@ -540,7 +597,7 @@ export async function generatePayoutVoucherPdf(
     const cleanIban = normalizeBankIdentifier(entry.iban) || '— (IBAN fehlt)';
     const amountStr = `${entry.amount.toFixed(2).replace('.', ',')} €`;
 
-    page.drawText(sanitizeForWinAnsi(entry.name.slice(0, 26)), {
+    page.drawText(truncateToWidth(entry.name, fontBold, 9, 132), {
       x: marginX,
       y,
       font: fontBold,
@@ -560,7 +617,7 @@ export async function generatePayoutVoucherPdf(
       font: fontBold,
       size: 8.2,
     });
-    page.drawText(sanitizeForWinAnsi((entry.activity || '—').slice(0, 36)), {
+    page.drawText(truncateToWidth(entry.activity || '—', fontRegular, 7.8, 172), {
       x: 185,
       y: y - 11,
       font: fontRegular,
@@ -568,7 +625,7 @@ export async function generatePayoutVoucherPdf(
       color: rgb(0.25, 0.25, 0.25),
     });
 
-    page.drawText(sanitizeForWinAnsi(cleanIban.slice(0, 24)), {
+    page.drawText(truncateToWidth(cleanIban, fontRegular, 8, 122), {
       x: 365,
       y,
       font: fontRegular,
@@ -590,7 +647,13 @@ export async function generatePayoutVoucherPdf(
     y -= 28;
   }
 
-  // Gesamtsumme & Freigabe-Unterschrift
+  // Gesamtsumme & Freigabe-Unterschrift (mit Seitenumbruch-Schutz gegen knappen unteren Rand)
+  if (y < 120) {
+    pageNum++;
+    page = doc.addPage([pageWidth, pageHeight]);
+    drawHeader(page, pageNum);
+    y = 746;
+  }
   y -= 8;
   page.drawText('Gesamtsumme Auszahlungen:', {
     x: 330,
@@ -635,12 +698,13 @@ export async function generatePayoutVoucherPdf(
  */
 export async function generateWaiverChoicePdf(
   payload: WaiverLinkPayload,
-  choice: 'auszahlung' | 'verzicht',
+  choice: 'auszahlung' | 'verzicht' | null,
   personDetails: {
     street: string;
     zipCity: string;
     iban: string;
     signedDate: string;
+    signedPlace?: string;
   }
 ): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
@@ -649,43 +713,67 @@ export async function generateWaiverChoicePdf(
   const page = doc.addPage([595, 842]);
 
   const marginX = 56;
-  let y = 780;
+  const contentWidth = 595 - marginX * 2;
+  let y = 785;
 
-  page.drawText(sanitizeForWinAnsi(payload.clubName), {
+  const clubLegalName = formatClubLegalName(payload.clubName);
+  const clubNameLines = drawWrappedText(page, clubLegalName, {
     x: marginX,
     y,
+    maxWidth: contentWidth,
+    lineHeight: 17,
     font: fontBold,
     size: 14,
   });
-  y -= 16;
+  y -= Math.max(1, clubNameLines) * 17;
   if (payload.clubAddress) {
-    page.drawText(sanitizeForWinAnsi(payload.clubAddress), {
+    const addrLines = drawWrappedText(page, payload.clubAddress, {
       x: marginX,
       y,
+      maxWidth: contentWidth,
+      lineHeight: 12,
       font: fontRegular,
       size: 9.5,
       color: rgb(0.35, 0.35, 0.35),
     });
-    y -= 24;
+    y -= Math.max(1, addrLines) * 12 + 11;
   } else {
-    y -= 12;
+    y -= 11;
   }
 
-  page.drawText('Erklärung zur Auszahlung oder zum Verzicht (Aufwandsspende)', {
-    x: marginX,
-    y,
-    font: fontBold,
-    size: 13,
-  });
-  y -= 24;
+  const titleLines = drawWrappedText(
+    page,
+    'Erklärung zur Auszahlung oder zum Verzicht auf die Vergütung',
+    {
+      x: marginX,
+      y,
+      maxWidth: contentWidth,
+      lineHeight: 16,
+      font: fontBold,
+      size: 13,
+      maxLines: 2,
+    }
+  );
+  y -= Math.max(1, titleLines) * 16 + 10;
+
+  const activityAndPeriod = formatActivityAndPeriod(
+    payload.activity,
+    payload.billingYear,
+    payload.claimDate
+  );
+  const claimBasisText = formatClaimBasis(payload.claimBasis, payload.claimDate);
+  const rawDueDate = (payload.dueDate || '').trim();
+  const formattedDueDate = rawDueDate ? formatDateToGerman(rawDueDate) : '';
+  const formattedAmount = `${payload.amount.toFixed(2).replace('.', ',')} €`;
 
   const details: [string, string][] = [
     ['Empfänger / Ehrenamtliche(r):', payload.name],
     ['Anschrift:', [personDetails.street, personDetails.zipCity].filter(Boolean).join(', ') || '—'],
     ['Art der Pauschale:', DONATION_TYPE_LABELS[payload.type]],
-    ['Tätigkeit / Zeitraum:', payload.activity || '—'],
-    ['Anspruchsbetrag:', `${payload.amount.toFixed(2).replace('.', ',')} €`],
-    ['Anspruchsdatum:', payload.claimDate || '—'],
+    ['Tätigkeit / Zeitraum:', activityAndPeriod],
+    ['Anspruchsgrundlage:', claimBasisText],
+    ...(formattedDueDate ? [['Fällig am:', formattedDueDate] as [string, string]] : []),
+    ['Anspruchsbetrag:', formattedAmount],
   ];
 
   for (const [label, val] of details) {
@@ -697,67 +785,116 @@ export async function generateWaiverChoicePdf(
       lineHeight: 13,
       font: fontRegular,
       size: 9.5,
-      maxLines: 3,
+      maxLines: 4,
     });
     y -= Math.max(1, linesDrawn) * 13 + 4;
   }
 
-  y -= 16;
+  y -= 12;
   page.drawLine({
     start: { x: marginX, y },
     end: { x: 539, y },
     thickness: 0.8,
     color: rgb(0.7, 0.7, 0.7),
   });
-  y -= 26;
+  y -= 24;
 
-  page.drawText('Getroffene Entscheidung:', { x: marginX, y, font: fontBold, size: 11 });
+  page.drawText('Getroffene Entscheidung (bitte genau eine Option auswählen):', {
+    x: marginX,
+    y,
+    font: fontBold,
+    size: 10.5,
+  });
   y -= 22;
 
   const isPayout = choice === 'auszahlung';
-  page.drawText(isPayout ? '[X]  AUSZAHLUNG AUF MEIN KONTO' : '[ ]  Auszahlung auf mein Konto', {
-    x: marginX,
+  const isWaiver = choice === 'verzicht';
+  const isBlank = choice === null;
+
+  const radioGroup = isBlank ? doc.getForm().createRadioGroup('entscheidung') : null;
+
+  if (radioGroup) {
+    radioGroup.addOptionToPage('auszahlung', page, {
+      x: marginX,
+      y: y - 1,
+      width: 10.5,
+      height: 10.5,
+      borderWidth: 1,
+      borderColor: rgb(0, 0, 0),
+      backgroundColor: rgb(1, 1, 1),
+    });
+  } else {
+    drawCheckbox(page, marginX, y - 1, 10, isPayout);
+  }
+  page.drawText('Auszahlung auf mein Konto', {
+    x: marginX + 18,
     y,
     font: isPayout ? fontBold : fontRegular,
     size: 10.5,
   });
   y -= 16;
-  if (isPayout) {
+  if (isPayout || isBlank) {
+    const ibanLine = normalizeBankIdentifier(personDetails.iban) || '________________________________';
     page.drawText(
-      sanitizeForWinAnsi(`Bitte überweisen Sie den Betrag auf meine IBAN: ${normalizeBankIdentifier(personDetails.iban) || '________________________'}`),
-      { x: marginX + 20, y, font: fontRegular, size: 9.5 }
+      sanitizeForWinAnsi(`Bitte überweisen Sie den Betrag auf meine IBAN: ${ibanLine}`),
+      { x: marginX + 18, y, font: fontRegular, size: 9.5 }
     );
     y -= 24;
   } else {
     y -= 8;
   }
 
-  const isWaiver = choice === 'verzicht';
-  page.drawText(
-    isWaiver ? '[X]  FREIWILLIGER VERZICHT (SPENDE AN DEN VEREIN)' : '[ ]  Freiwilliger Verzicht (Spende an den Verein)',
-    {
+  if (radioGroup) {
+    radioGroup.addOptionToPage('verzicht', page, {
       x: marginX,
-      y,
-      font: isWaiver ? fontBold : fontRegular,
-      size: 10.5,
-    }
-  );
+      y: y - 1,
+      width: 10.5,
+      height: 10.5,
+      borderWidth: 1,
+      borderColor: rgb(0, 0, 0),
+      backgroundColor: rgb(1, 1, 1),
+    });
+  } else {
+    drawCheckbox(page, marginX, y - 1, 10, isWaiver);
+  }
+  page.drawText('Freiwilliger Verzicht auf die Auszahlung (Rückspende)', {
+    x: marginX + 18,
+    y,
+    font: isWaiver ? fontBold : fontRegular,
+    size: 10.5,
+  });
   y -= 18;
 
-  drawWrappedText(
+  const waiverLines = drawWrappedText(
     page,
-    `Ich verzichte hiermit freiwillig, endgültig und unwiderruflich auf die Auszahlung meines bestehenden und fälligen Anspruchs in Höhe von ${payload.amount.toFixed(2).replace('.', ',')} EUR zugunsten des ${payload.clubName} und wende diesen Betrag dem Verein als Spende zu. Ich bitte um Ausstellung einer entsprechenden Zuwendungsbestätigung.`,
+    formatWaiverDeclarationText(payload.amount, payload.clubName),
     {
-      x: marginX + 20,
+      x: marginX + 18,
       y,
-      maxWidth: 460,
+      maxWidth: contentWidth - 18,
       lineHeight: 14,
       font: fontRegular,
       size: 9.5,
     }
   );
 
-  y -= 105;
+  y -= Math.max(1, waiverLines) * 14 + 44;
+
+  const rawSignedDate = (personDetails.signedDate || '').trim();
+  const formattedSignedDate = rawSignedDate ? formatDateToGerman(rawSignedDate) : '';
+  const signedPlace = sanitizeForWinAnsi(personDetails.signedPlace || '').trim();
+  const signaturePlaceDate = [signedPlace, formattedSignedDate].filter(Boolean).join(', ');
+
+  if (signaturePlaceDate) {
+    page.drawText(sanitizeForWinAnsi(signaturePlaceDate), {
+      x: marginX,
+      y: y + 5,
+      font: fontRegular,
+      size: 10,
+      color: rgb(0, 0, 0),
+    });
+  }
+
   page.drawLine({
     start: { x: marginX, y },
     end: { x: 265, y },
@@ -770,20 +907,85 @@ export async function generateWaiverChoicePdf(
     thickness: 0.8,
     color: rgb(0.2, 0.2, 0.2),
   });
-  page.drawText(sanitizeForWinAnsi(`Ort, Datum (${personDetails.signedDate})`), {
+  page.drawText('Ort, Datum', {
     x: marginX,
     y: y - 13,
     font: fontRegular,
     size: 8.5,
     color: rgb(0.35, 0.35, 0.35),
   });
-  page.drawText('Unterschrift Ehrenamtliche(r)', {
+  page.drawText('Unterschrift berechtigte Person', {
     x: 300,
     y: y - 13,
     font: fontRegular,
     size: 8.5,
     color: rgb(0.35, 0.35, 0.35),
   });
+
+  if (isWaiver || isBlank) {
+    y -= 42;
+    page.drawLine({
+      start: { x: marginX, y: y + 14 },
+      end: { x: 539, y: y + 14 },
+      thickness: 0.6,
+      color: rgb(0.82, 0.82, 0.82),
+    });
+
+    page.drawText(
+      sanitizeForWinAnsi(
+        isBlank
+          ? 'Annahme durch den Verein (nur bei Auswahl "Verzicht")'
+          : 'Annahme durch den Verein'
+      ),
+      {
+        x: marginX,
+        y,
+        font: fontBold,
+        size: 10.5,
+      }
+    );
+    y -= 16;
+    const acceptLines = drawWrappedText(
+      page,
+      `Der ${clubLegalName} nimmt den Verzicht an.`,
+      {
+        x: marginX,
+        y,
+        maxWidth: contentWidth,
+        lineHeight: 13,
+        font: fontRegular,
+        size: 9.5,
+      }
+    );
+
+    y -= Math.max(1, acceptLines) * 13 + 35;
+    page.drawLine({
+      start: { x: marginX, y },
+      end: { x: 265, y },
+      thickness: 0.8,
+      color: rgb(0.2, 0.2, 0.2),
+    });
+    page.drawLine({
+      start: { x: 300, y },
+      end: { x: 539, y },
+      thickness: 0.8,
+      color: rgb(0.2, 0.2, 0.2),
+    });
+    page.drawText('Ort, Datum', {
+      x: marginX,
+      y: y - 13,
+      font: fontRegular,
+      size: 8.5,
+      color: rgb(0.35, 0.35, 0.35),
+    });
+    page.drawText('Unterschrift für den Verein', {
+      x: 300,
+      y: y - 13,
+      font: fontRegular,
+      size: 8.5,
+      color: rgb(0.35, 0.35, 0.35),
+    });
+  }
 
   return doc.save();
 }

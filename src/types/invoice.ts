@@ -34,7 +34,6 @@ export interface ClubInvoiceSettings {
   charitablePurpose: string;
   nonDeductibleMembershipFees: boolean;
   receiptPlace: string;
-  docusignPowerFormUrl: string;
   waiverRecipientEmail: string;
 }
 
@@ -69,7 +68,6 @@ export const clubInvoiceSettingsSchema = z.object({
   charitablePurpose: z.string(),
   nonDeductibleMembershipFees: z.boolean(),
   receiptPlace: z.string(),
-  docusignPowerFormUrl: z.string(),
   waiverRecipientEmail: z.string(),
 });
 
@@ -130,6 +128,5 @@ export const DEFAULT_CLUB_INVOICE_SETTINGS: ClubInvoiceSettings = {
   charitablePurpose: 'Förderung von Kunst und Kultur sowie des traditionellen Brauchtums',
   nonDeductibleMembershipFees: true,
   receiptPlace: 'Ingoldingen',
-  docusignPowerFormUrl: '',
   waiverRecipientEmail: 'kassier@schalmeienzug-ingoldingen.de',
 };
