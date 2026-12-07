@@ -13,16 +13,20 @@ import {
   matchesValidityFilter,
   filterPayerGroup,
 } from './utils/sepaCalculator.ts';
-import { ClubInvoiceSettings } from './types/invoice.ts';
+import { DonationEntry } from './types/donations.ts';
+import { ClubInvoiceSettings, DEFAULT_CLUB_INVOICE_SETTINGS } from './types/invoice.ts';
 import {
   loadClubInvoiceSettings,
   saveClubInvoiceSettings,
 } from './utils/invoiceStorage.ts';
 import {
+  DEFAULT_SEPA_EXPORT_SETTINGS,
   SepaCsvExportSettings,
   loadSepaExportSettings,
   saveSepaExportSettings,
 } from './utils/sepaExportStorage.ts';
+import { clearAllLocalBrowserData } from './utils/donationStorage.ts';
+import { downloadBlobFile } from './utils/download.ts';
 import { FeeRuleSet, DEFAULT_SZI_RULES, feeRuleSetSchema } from './types/rules.ts';
 import {
   compareContributionResults,
@@ -75,6 +79,8 @@ export default function App(): React.JSX.Element {
     typeof window !== 'undefined' ? extractWaiverTokenFromHash(window.location.hash) : null
   );
   const [activeArea, setActiveArea] = useState<AppArea>('sepa');
+  const [donationEntries, setDonationEntries] = useState<DonationEntry[]>([]);
+  const [storageResetEpoch, setStorageResetEpoch] = useState<number>(0);
   const [, setCsvContent] = useState<string>('');
   const [fileName, setFileName] = useState<string>('');
   const [rawMembers, setRawMembers] = useState<Member[]>([]);
@@ -420,15 +426,7 @@ export default function App(): React.JSX.Element {
 
   const downloadCsvFile = (csvContent: string, downloadName: string) => {
     const contentWithBom = csvContent.startsWith('\uFEFF') ? csvContent : `\uFEFF${csvContent}`;
-    const blob = new Blob([contentWithBom], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', downloadName);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 0);
+    downloadBlobFile(contentWithBom, 'text/csv;charset=utf-8;', downloadName);
   };
 
   const handleSaveClubSettings = (updated: ClubInvoiceSettings) => {
@@ -477,6 +475,39 @@ export default function App(): React.JSX.Element {
     setSelectedInvoicePayerId(null);
   };
 
+  // Warnung beim Schließen/Neuladen, solange sensible Daten im Arbeitsspeicher (RAM) liegen
+  useEffect(() => {
+    if (donationEntries.length === 0 && rawMembers.length === 0) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [donationEntries.length, rawMembers.length]);
+
+  const handleClearAllLocalData = () => {
+    clearAllLocalBrowserData();
+    setDonationEntries([]);
+    setRawMembers([]);
+    setCsvContent('');
+    setFileName('');
+    setPayerGroupsState([]);
+    setUnassignedMembersState([]);
+    setInactiveMembersState([]);
+    setExpandedPayers(new Set());
+    setRevealedIbans(new Set());
+    setClubSettings({ ...DEFAULT_CLUB_INVOICE_SETTINGS });
+    setSepaExportSettings({ ...DEFAULT_SEPA_EXPORT_SETTINGS });
+    setAvailableRuleSets(loadAllRuleSets());
+    setActiveRuleSet(DEFAULT_SZI_RULES);
+    setBaselineRuleSet(null);
+    setIsEditorOpen(false);
+    setIsInvoiceModalOpen(false);
+    setIsSepaExportModalOpen(false);
+    setStorageResetEpoch(prev => prev + 1);
+  };
+
   // Lausche auf Hash-Änderungen für den DB-freien Erklärungs-Link (#erklaerung?d=...)
   useEffect(() => {
     const onHashChange = () => {
@@ -502,11 +533,18 @@ export default function App(): React.JSX.Element {
   return (
     <div className="min-h-screen bg-[#FAF9FB] text-[#261420] pb-24">
       {/* Header mit authentischen Vereinsfarben */}
-      <Header activeArea={activeArea} onSelectArea={setActiveArea} />
+      <Header
+        activeArea={activeArea}
+        onSelectArea={setActiveArea}
+        onClearLocalData={handleClearAllLocalData}
+      />
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
         {activeArea === 'donations' ? (
           <DonationsWorkspace
+            key={`donations-${storageResetEpoch}`}
+            entries={donationEntries}
+            onEntriesChange={setDonationEntries}
             clubSettings={clubSettings}
             onSaveClubSettings={handleSaveClubSettings}
             rawMembers={rawMembers}

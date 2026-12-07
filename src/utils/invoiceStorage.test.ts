@@ -7,7 +7,12 @@ import {
   createInvoiceDataFromPayer,
   generateQrDataUrl,
 } from './invoiceStorage';
-import { DEFAULT_CLUB_INVOICE_SETTINGS } from '../types/invoice';
+import {
+  DEFAULT_CLUB_INVOICE_SETTINGS,
+  clubInvoiceSettingsSchema,
+  isSafeLogoUrl,
+  isValidOptionalEmail,
+} from '../types/invoice';
 import { PayerGroup } from './sepaCalculator';
 
 describe('invoiceStorage & Invoice Helpers', () => {
@@ -205,5 +210,47 @@ describe('invoiceStorage & Invoice Helpers', () => {
   it('generiert eine Data-URL für den QR-Code', async () => {
     const dataUrl = await generateQrDataUrl('TEST-PAYLOAD');
     expect(dataUrl).toMatch(/^data:image\/png;base64,/);
+  });
+
+  it('validiert logoUrl und waiverRecipientEmail streng gegen Tracking-/Protokoll-Injection (M3)', () => {
+    expect(isSafeLogoUrl('./szi_wappen.svg')).toBe(true);
+    expect(isSafeLogoUrl('/szi_wappen.svg')).toBe(true);
+    expect(isSafeLogoUrl('./logo.png')).toBe(true);
+    expect(isSafeLogoUrl('data:image/png;base64,AAAA')).toBe(true);
+    expect(isSafeLogoUrl('https://sz-ingoldingen.github.io/szi-beitragseinzug/logo.png')).toBe(true);
+
+    expect(isSafeLogoUrl('https://www.schalmeienzug-ingoldingen.de/logo.png')).toBe(false);
+    expect(isSafeLogoUrl('https://evil.example/tracker.png')).toBe(false);
+    expect(isSafeLogoUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeLogoUrl('//evil.example/logo.png')).toBe(false);
+    expect(isSafeLogoUrl('data:image/svg+xml;base64,AAAA')).toBe(false);
+
+    expect(isValidOptionalEmail('kassier@schalmeienzug-ingoldingen.de')).toBe(true);
+    expect(isValidOptionalEmail('')).toBe(true);
+    expect(isValidOptionalEmail('ungueltig\r\nbcc:evil@example.com')).toBe(false);
+    expect(isValidOptionalEmail('a@b.de,c@d.de')).toBe(false);
+    expect(isValidOptionalEmail('a@b.de;c@d.de')).toBe(false);
+
+    expect(() =>
+      clubInvoiceSettingsSchema.parse({
+        ...DEFAULT_CLUB_INVOICE_SETTINGS,
+        logoUrl: 'https://evil.example/pixel.png',
+      })
+    ).toThrow();
+
+    mockStore['szi_club_invoice_settings_v1'] = JSON.stringify({
+      logoUrl: 'javascript:alert(1)',
+      waiverRecipientEmail: 'kaputt',
+    });
+    const sanitized = loadClubInvoiceSettings();
+    expect(sanitized.logoUrl).toBe(DEFAULT_CLUB_INVOICE_SETTINGS.logoUrl);
+    expect(sanitized.waiverRecipientEmail).toBe(DEFAULT_CLUB_INVOICE_SETTINGS.waiverRecipientEmail);
+
+    // Migriert alten Root-Pfad '/szi_wappen.svg' automatisch auf './szi_wappen.svg'
+    mockStore['szi_club_invoice_settings_v1'] = JSON.stringify({
+      logoUrl: '/szi_wappen.svg',
+    });
+    const migratedLogo = loadClubInvoiceSettings();
+    expect(migratedLogo.logoUrl).toBe('./szi_wappen.svg');
   });
 });

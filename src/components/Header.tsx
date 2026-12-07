@@ -1,16 +1,18 @@
 import React from 'react';
-import { ShieldCheck, CreditCard, HeartHandshake } from 'lucide-react';
+import { ShieldCheck, CreditCard, HeartHandshake, Trash2 } from 'lucide-react';
 
 export type AppArea = 'sepa' | 'donations';
 
 interface HeaderProps {
   activeArea?: AppArea;
   onSelectArea?: (area: AppArea) => void;
+  onClearLocalData?: () => void;
 }
 
 export function Header({
   activeArea = 'sepa',
   onSelectArea,
+  onClearLocalData,
 }: HeaderProps): React.JSX.Element {
   return (
     <header className="bg-[#261420] text-white shadow-xl sticky top-0 z-30 border-b-4 border-[#AC8AD7] no-print">
@@ -75,8 +77,28 @@ export function Header({
 
           <div className="flex items-center gap-1.5 text-xs bg-[#361B2E] text-[#E4D5F7] border border-[#572986] px-3 py-1.5 rounded-lg shadow-sm">
             <ShieldCheck className="w-4 h-4 text-[#AC8AD7]" />
-            <span>100% Client-Side (ohne DB & DSGVO-sicher)</span>
+            <span>Lokale Verarbeitung im Browser</span>
           </div>
+
+          {onClearLocalData && (
+            <button
+              type="button"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    'Alle lokal im Browser gespeicherten Daten (Stammdaten, Exporteinstellungen, eigene Regelwerke sowie geöffnete Listen im RAM) restlos löschen?'
+                  )
+                ) {
+                  onClearLocalData();
+                }
+              }}
+              className="flex items-center gap-1.5 text-xs bg-[#1A0C16] hover:bg-rose-950 text-stone-200 hover:text-rose-200 border border-[#572986] hover:border-rose-500/60 px-3 py-1.5 rounded-lg shadow-sm transition cursor-pointer"
+              title="Alle lokalen Browser-Daten und aktuelle Sitzungsdaten löschen"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Browser-Daten löschen</span>
+            </button>
+          )}
         </div>
       </div>
     </header>

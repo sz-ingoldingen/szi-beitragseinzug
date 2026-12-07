@@ -17,20 +17,85 @@ import {
 } from './donationParser';
 import { formatDateToGerman, normalizeBankIdentifier } from './sepaCalculator';
 
+const WINANSI_TRANSLITERATION_MAP: Record<string, string> = {
+  ł: 'l',
+  Ł: 'L',
+  ś: 's',
+  Ś: 'S',
+  ć: 'c',
+  Ć: 'C',
+  ń: 'n',
+  Ń: 'N',
+  ź: 'z',
+  Ź: 'Z',
+  ż: 'z',
+  Ż: 'Z',
+  ą: 'a',
+  Ą: 'A',
+  ę: 'e',
+  Ę: 'E',
+  ğ: 'g',
+  Ğ: 'G',
+  ş: 's',
+  Ş: 'S',
+  ı: 'i',
+  İ: 'I',
+  č: 'c',
+  Č: 'C',
+  ř: 'r',
+  Ř: 'R',
+  ě: 'e',
+  Ě: 'E',
+  ů: 'u',
+  Ů: 'U',
+  š: 's',
+  Š: 'S',
+  ž: 'z',
+  Ž: 'Z',
+  đ: 'd',
+  Đ: 'D',
+  ő: 'o',
+  Ő: 'O',
+  ű: 'u',
+  Ű: 'U',
+  ă: 'a',
+  Ă: 'A',
+  ț: 't',
+  Ț: 'T',
+  ș: 's',
+  Ș: 'S',
+  Œ: 'OE',
+  œ: 'oe',
+  Ÿ: 'Y',
+};
+
+function transliterateNonWinAnsiChar(ch: string): string {
+  if (/^[\x20-\x7E\xA0-\xFF\u20AC]$/.test(ch)) {
+    return ch;
+  }
+  if (ch in WINANSI_TRANSLITERATION_MAP) {
+    return WINANSI_TRANSLITERATION_MAP[ch];
+  }
+  const base = ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return /^[\x20-\x7E]+$/.test(base) ? base : '';
+}
+
 /**
- * Entfernt oder ersetzt Zeichen außerhalb von WinAnsi (StandardFonts.Helvetica),
- * damit pdf-lib niemals wegen ungewöhnlicher Unicode-Zeichen oder Zeilenumbrüche abstürzt.
+ * Transliteriert oder entfernt Zeichen außerhalb von WinAnsi (StandardFonts.Helvetica),
+ * damit Namen mit Sonderzeichen (z. B. ł, ś, ğ, ş, č) lesbar bleiben und pdf-lib niemals abstürzt.
  */
 export function sanitizeForWinAnsi(input: string): string {
-  return (input || '')
+  const normalized = (input || '')
+    .normalize('NFC')
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/[\u2013\u2014]/g, '-')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D\u201E]/g, '"')
     .replace(/\u2026/g, '...')
     .replace(/\u00A0/g, ' ')
-    .replace(/\s{2,}/g, ' ')
-    .replace(/[^\x20-\x7E\xA0-\xFF\u20AC]/g, '');
+    .replace(/\s{2,}/g, ' ');
+
+  return Array.from(normalized).map(transliterateNonWinAnsiChar).join('');
 }
 
 function drawCheckboxCross(
@@ -278,52 +343,95 @@ export function fillOfficialMoneyDonationPage(
   const amountDigits = `${entry.amount.toFixed(2).replace('.', ',')} EUR`;
   const amountWords = numberToGermanCurrencyWords(entry.amount);
 
-  // 1. Aussteller (Bezeichnung und Anschrift der steuerbegünstigten Einrichtung)
-  page.drawText(sanitizeForWinAnsi(clubSettings.clubName), {
-    x: 86,
-    y: 747,
-    font: fontBold,
-    size: 10,
-    color: rgb(0, 0, 0),
-  });
-  page.drawText(
-    sanitizeForWinAnsi(
-      [clubSettings.addressLine1, clubSettings.addressLine2].filter(Boolean).join(', ')
-    ),
-    {
+  if (entry.receiptNumber?.trim()) {
+    page.drawText(sanitizeForWinAnsi(`Beleg-Nr.: ${entry.receiptNumber.trim()}`), {
       x: 86,
-      y: 734,
+      y: 795,
       font: fontRegular,
-      size: 9.5,
-      color: rgb(0, 0, 0),
-    }
-  );
-
-  // 2. Name und Anschrift des Zuwendenden (sauber innerhalb der Box zwischen y=638..665)
-  page.drawText(sanitizeForWinAnsi(entry.name), {
-    x: 86,
-    y: 660,
-    font: fontBold,
-    size: 9.8,
-    color: rgb(0, 0, 0),
-  });
-  if (entry.street) {
-    page.drawText(sanitizeForWinAnsi(entry.street), {
-      x: 86,
-      y: 649.5,
-      font: fontRegular,
-      size: 9.2,
-      color: rgb(0, 0, 0),
+      size: 8,
+      color: rgb(0.35, 0.35, 0.35),
     });
   }
-  if (entry.zipCity) {
-    page.drawText(sanitizeForWinAnsi(entry.zipCity), {
+  if (entry.status === 'erledigt') {
+    page.drawText('ZWEITSCHRIFT / DUPLIKAT', {
+      x: 240,
+      y: 795,
+      font: fontBold,
+      size: 8.5,
+      color: rgb(0.65, 0.12, 0.12),
+    });
+  }
+
+  // 1. Aussteller (Bezeichnung und Anschrift der steuerbegünstigten Einrichtung)
+  const issuerName = sanitizeForWinAnsi(clubSettings.clubName);
+  const issuerAddress = sanitizeForWinAnsi(
+    [clubSettings.addressLine1, clubSettings.addressLine2].filter(Boolean).join(', ')
+  );
+  const issuerNameLines = wrapWords(issuerName, fontBold, 10, 450);
+  const issuerNameSize = issuerNameLines.length > 1 ? 8.8 : 10;
+  const wrappedIssuerName = wrapWords(issuerName, fontBold, issuerNameSize, 450).slice(0, 2);
+  let issuerY = 749;
+  for (const line of wrappedIssuerName) {
+    page.drawText(line, {
       x: 86,
-      y: 639.5,
-      font: fontRegular,
-      size: 9.2,
+      y: issuerY,
+      font: fontBold,
+      size: issuerNameSize,
       color: rgb(0, 0, 0),
     });
+    issuerY -= issuerNameSize + 2;
+  }
+  drawFittedWrappedText(page, issuerAddress, {
+    x: 86,
+    y: Math.min(736, issuerY - 1),
+    maxWidth: 450,
+    font: fontRegular,
+    preferredSize: 9.5,
+    minSize: 7.5,
+    maxLines: 2,
+  });
+
+  // 2. Name und Anschrift des Zuwendenden (sauber innerhalb der Box zwischen y=624..665)
+  const donorName = sanitizeForWinAnsi(entry.name);
+  const donorStreet = sanitizeForWinAnsi(entry.street);
+  const donorZipCity = sanitizeForWinAnsi(entry.zipCity);
+  let donorSize = 9.8;
+  const buildDonorLines = (size: number) => {
+    const subSize = Math.max(7.0, size - 0.6);
+    return [
+      ...wrapWords(donorName, fontBold, size, 450).map(text => ({ text, font: fontBold, size })),
+      ...(donorStreet
+        ? wrapWords(donorStreet, fontRegular, subSize, 450).map(text => ({
+            text,
+            font: fontRegular,
+            size: subSize,
+          }))
+        : []),
+      ...(donorZipCity
+        ? wrapWords(donorZipCity, fontRegular, subSize, 450).map(text => ({
+            text,
+            font: fontRegular,
+            size: subSize,
+          }))
+        : []),
+    ];
+  };
+  let donorLines = buildDonorLines(donorSize);
+  while (donorSize > 7.4 && donorLines.length > 4) {
+    donorSize = Math.round((donorSize - 0.4) * 10) / 10;
+    donorLines = buildDonorLines(donorSize);
+  }
+  let donorY = 660;
+  const donorLineStep = donorLines.length > 3 ? 9.2 : 10.5;
+  for (const line of donorLines.slice(0, 4)) {
+    page.drawText(line.text, {
+      x: 86,
+      y: donorY,
+      font: line.font,
+      size: line.size,
+      color: rgb(0, 0, 0),
+    });
+    donorY -= donorLineStep;
   }
 
   // 3. Betrag in Ziffern | Betrag in Buchstaben | Tag der Zuwendung
@@ -507,6 +615,18 @@ export async function generateBatchDonationReceiptsPdf(
   }
 
   return outDoc.save();
+}
+
+/**
+ * Erzeugt eine einzelne Spendenbescheinigung (1 Seite) nach BMF Anlage 3 für direkten Einzelversand.
+ */
+export async function generateSingleDonationReceiptPdf(
+  entry: DonationEntry,
+  clubSettings: ClubInvoiceSettings,
+  templatePdfBytes: ArrayBuffer | Uint8Array,
+  issueDate: string = formatDateGerman(new Date())
+): Promise<Uint8Array> {
+  return generateBatchDonationReceiptsPdf([entry], clubSettings, templatePdfBytes, issueDate);
 }
 
 /**
@@ -767,6 +887,7 @@ export async function generateWaiverChoicePdf(
   const formattedAmount = `${payload.amount.toFixed(2).replace('.', ',')} €`;
 
   const details: [string, string][] = [
+    ['Vorgangs-ID:', payload.entryId],
     ['Empfänger / Ehrenamtliche(r):', payload.name],
     ['Anschrift:', [personDetails.street, personDetails.zipCity].filter(Boolean).join(', ') || '—'],
     ['Art der Pauschale:', DONATION_TYPE_LABELS[payload.type]],

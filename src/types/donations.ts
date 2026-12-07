@@ -34,6 +34,8 @@ export interface DonationEntry {
   status: DonationWorkflowStatus;
   selected: boolean;
   notes: string;
+  /** Fortlaufende Belegnummer der ausgestellten Zuwendungsbestätigung (z. B. "ZB-2026-0001") */
+  receiptNumber?: string;
 }
 
 export type TransferCsvFormat = 'atruvia' | 'compact';
@@ -105,6 +107,7 @@ export const donationEntrySchema = z.object({
   status: z.enum(['entwurf', 'versendet', 'auszahlung', 'verzicht', 'bereit', 'erledigt']),
   selected: z.boolean().default(true),
   notes: z.string().default(''),
+  receiptNumber: z.string().default(''),
 });
 
 export const donationWorkspaceExportSchema = z.object({
@@ -116,10 +119,6 @@ export const donationWorkspaceExportSchema = z.object({
 export const waiverLinkPayloadSchema = z.object({
   entryId: z.string().min(1),
   name: z.string().min(1),
-  street: z.string().default(''),
-  zipCity: z.string().default(''),
-  email: z.string().default(''),
-  iban: z.string().default(''),
   type: z.enum(['uebungsleiter', 'ehrenamt']),
   amount: z.number().positive(),
   activity: z.string().default(''),

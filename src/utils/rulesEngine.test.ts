@@ -229,6 +229,41 @@ describe('Rules Engine & Validation Tests', () => {
       expect(csv).toContain('Beitrag (Ist 2025)');
       expect(csv).toContain('Differenz (€)');
       expect(csv).toContain('+5,00');
+
+      const formulaMembers: Member[] = [
+        {
+          ...members[0],
+          id: 'f-1',
+          firstName: 'Test',
+          lastName: '=HYPERLINK("https://evil.example")',
+          fullName: '=HYPERLINK("https://evil.example") Test',
+          status: 'active',
+          birthDate: '01.01.1980',
+          age: 46,
+          boardFunction: '',
+          clubFunction: '',
+          otherFunction: '',
+          accountHolder: '+CMD() Zahler',
+          iban: 'DE89370400440532013000',
+          sepaMandate: 'M1',
+          signatureDate: '01.01.2020',
+          parent1: '0',
+          parent2: '0',
+          partner: '0',
+        },
+      ];
+      const fBase = processContributions(formulaMembers, DEFAULT_SZI_RULES);
+      const fTarget = processContributions(formulaMembers, {
+        ...DEFAULT_SZI_RULES,
+        rates: {
+          ...DEFAULT_SZI_RULES.rates,
+          single: { ...DEFAULT_SZI_RULES.rates.single, adultActive: 20.0 },
+        },
+      });
+      const injCsv = generateComparisonAuditCsv(fTarget, fBase, '=Target', '+Base');
+      expect(injCsv).toContain("'+CMD() Zahler");
+      expect(injCsv).toContain("'=HYPERLINK(");
+      expect(injCsv).toContain("-5,00");
     });
   });
 

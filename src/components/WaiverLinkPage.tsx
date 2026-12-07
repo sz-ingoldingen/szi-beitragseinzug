@@ -23,6 +23,7 @@ import {
   isValidCalendarDateInput,
 } from '../utils/donationParser';
 import { formatDateGerman } from '../utils/invoiceStorage';
+import { downloadBlobFile } from '../utils/download';
 import { formatDateToGerman, normalizeBankIdentifier } from '../utils/sepaCalculator';
 
 interface WaiverLinkPageProps {
@@ -50,9 +51,9 @@ export function WaiverLinkPage({
   const todayFormatted = useMemo(() => formatDateGerman(new Date()), []);
 
   const [choice, setChoice] = useState<'verzicht' | 'auszahlung' | null>(null);
-  const [street, setStreet] = useState<string>(payload?.street || '');
-  const [zipCity, setZipCity] = useState<string>(payload?.zipCity || '');
-  const [iban, setIban] = useState<string>(payload?.iban || '');
+  const [street, setStreet] = useState<string>('');
+  const [zipCity, setZipCity] = useState<string>('');
+  const [iban, setIban] = useState<string>('');
   const [signedDate, setSignedDate] = useState<string>(todayFormatted);
   const [signedPlace, setSignedPlace] = useState<string>('');
   const [copiedNotice, setCopiedNotice] = useState<boolean>(false);
@@ -62,9 +63,9 @@ export function WaiverLinkPage({
 
   useEffect(() => {
     setChoice(null);
-    setStreet(payload?.street || '');
-    setZipCity(payload?.zipCity || '');
-    setIban(payload?.iban || '');
+    setStreet('');
+    setZipCity('');
+    setIban('');
     setSignedDate(todayFormatted);
     setSignedPlace('');
     setCopiedNotice(false);
@@ -135,6 +136,7 @@ export function WaiverLinkPage({
     const lines = [
       `Erklärung zur Auszahlung oder zum Verzicht auf die Vergütung (${legalClubName})`,
       `--------------------------------------------------`,
+      `Vorgangs-ID: ${payload.entryId}`,
       `Name: ${payload.name}`,
       `Art der Pauschale: ${artLabel}`,
       `Tätigkeit / Zeitraum: ${activityAndPeriod}`,
@@ -148,8 +150,9 @@ export function WaiverLinkPage({
         : `ENTSCHEIDUNG: AUSZAHLUNG AUF MEIN KONTO\nBitte überweisen Sie den Betrag auf mein Bankkonto:\nIBAN: ${cleanIban || '(falls dem Verein noch nicht vorliegend, bitte ergänzen)'}`,
       ``,
       `Anschrift für Rückfragen / Zuwendungsbestätigung:`,
-      street || '(Straße ergänzen)',
-      zipCity || '(PLZ & Ort ergänzen)',
+      ...(street.trim() || zipCity.trim()
+        ? [street || '(Straße ergänzen)', zipCity || '(PLZ & Ort ergänzen)']
+        : ['(nicht geändert / bereits beim Verein hinterlegt)']),
       ...(choice === 'verzicht'
         ? [
             ``,
@@ -183,6 +186,10 @@ export function WaiverLinkPage({
     )}&body=${encodeURIComponent(responseSummaryText)}`;
   }, [payload, choice, hasRecipientEmail, responseSummaryText]);
 
+  const isLongMailto = Boolean(
+    choice && !validationError && hasRecipientEmail && mailtoHref.length > 1900
+  );
+
   const handleDownloadPdf = async (blankForm = false) => {
     if (!payload) return;
     const pdfChoice = blankForm ? null : choice;
@@ -205,16 +212,12 @@ export function WaiverLinkPage({
         signedDate: blankForm ? '' : effectiveSignedDate,
         signedPlace: blankForm ? '' : signedPlace.trim(),
       });
-      const blob = new Blob([new Uint8Array(bytes)], { type: 'application/pdf' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
       const safeName = payload.name.replace(/[^a-zA-Z0-9äöüÄÖÜß_-]+/g, '_');
-      a.href = url;
-      a.download = `Erklaerung_${pdfChoice || 'Blanko'}_${safeName}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 0);
+      downloadBlobFile(
+        new Uint8Array(bytes),
+        'application/pdf',
+        `Erklaerung_${pdfChoice || 'Blanko'}_${safeName}.pdf`
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'PDF konnte nicht erstellt werden.';
       setPdfError(`Fehler bei der PDF-Erstellung: ${msg}`);
@@ -405,14 +408,23 @@ export function WaiverLinkPage({
 
               {/* Adress- / Datums- / IBAN-Ergänzung */}
               <div className="pt-2 space-y-3 border-t border-stone-100">
-                <h4 className="text-xs font-bold text-stone-700">
-                  2. Angaben prüfen / ergänzen
-                </h4>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-bold text-stone-700">
+                    2. Angaben prüfen / ergänzen
+                  </h4>
+                  <span className="text-[11px] text-stone-500">
+                    Aus Datenschutzgründen werden Anschrift und IBAN nicht im Link gespeichert.
+                  </span>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-semibold text-stone-600 mb-1">
                       Straße & Hausnummer{' '}
-                      {choice === 'verzicht' && <span className="text-rose-600">*</span>}
+                      {choice === 'verzicht' ? (
+                        <span className="text-rose-600">*</span>
+                      ) : (
+                        <span className="font-normal text-stone-400">(bei Verzicht Pflicht)</span>
+                      )}
                     </label>
                     <input
                       type="text"
@@ -429,7 +441,11 @@ export function WaiverLinkPage({
                   <div>
                     <label className="block text-[11px] font-semibold text-stone-600 mb-1">
                       PLZ & Ort{' '}
-                      {choice === 'verzicht' && <span className="text-rose-600">*</span>}
+                      {choice === 'verzicht' ? (
+                        <span className="text-rose-600">*</span>
+                      ) : (
+                        <span className="font-normal text-stone-400">(bei Verzicht Pflicht)</span>
+                      )}
                     </label>
                     <input
                       type="text"
@@ -548,6 +564,15 @@ export function WaiverLinkPage({
                 </div>
               )}
 
+              {isLongMailto && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Hinweis zu langen E-Mail-Links:</strong> Die vorausgefüllte E-Mail überschreitet 1.900 Zeichen. Ältere Mail-Programme können sie abschneiden – nutze in diesem Fall am besten <strong>„Antworttext kopieren“</strong> und füge ihn direkt in eine neue E-Mail ein.
+                  </span>
+                </div>
+              )}
+
               {pdfError && (
                 <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-900 flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
@@ -618,6 +643,30 @@ export function WaiverLinkPage({
                   )}
                 </button>
               </div>
+            </div>
+
+            {/* Datenschutzhinweise (Art. 13/14 DSGVO) */}
+            <div className="bg-stone-50 rounded-2xl border border-stone-200 p-5 text-xs text-stone-600 space-y-2 leading-relaxed">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-stone-800">
+                Datenschutzhinweise (Art. 13 / 14 DSGVO)
+              </h3>
+              <p>
+                <strong>Verantwortlicher:</strong> {formatClubLegalName(payload.clubName)}
+                {payload.clubAddress ? `, ${payload.clubAddress}` : ''}
+                {hasRecipientEmail ? ` (Kontakt: ${payload.recipientEmail})` : ''}.
+              </p>
+              <p>
+                <strong>Zweck &amp; Rechtsgrundlage:</strong> Abwicklung deines Vergütungsanspruchs (SEPA-Auszahlung) bzw. Dokumentation des freiwilligen Verzichts und Ausstellung einer Zuwendungsbestätigung nach § 10b EStG (Art. 6 Abs. 1 lit. b, c und f DSGVO).
+              </p>
+              <p>
+                <strong>Verarbeitung &amp; Empfänger:</strong> Diese Seite speichert keine Eingaben auf einem Server; alle Angaben werden nur lokal in deinem Browser aufbereitet. Empfänger deiner Rückmeldung ist der Verein; bei Auszahlung erfolgt die Übermittlung an die ausführende Bank, bei Verzicht ggf. Vorlage gegenüber dem Finanzamt im Rahmen steuerlicher Nachweispflichten.
+              </p>
+              <p>
+                <strong>Hinweis zur E-Mail-Übertragung:</strong> Beim Versand über „Rückmeldung per E-Mail öffnen“ nutzt du dein eigenes E-Mail-Programm (Standard-E-Mail ist nicht automatisch Ende-zu-Ende-verschlüsselt).
+              </p>
+              <p>
+                <strong>Speicherdauer &amp; Rechte:</strong> Aufbewahrung gemäß steuer- und vereinsrechtlichen Pflichten (i. d. R. 10 Jahre gem. § 147 AO). Du hast das Recht auf Auskunft, Berichtigung, Löschung, Einschränkung der Verarbeitung, Widerspruch (Art. 21 DSGVO) sowie Beschwerde bei einer Datenschutzaufsichtsbehörde.
+              </p>
             </div>
           </>
         )}

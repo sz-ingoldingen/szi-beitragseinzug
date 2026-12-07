@@ -10,14 +10,17 @@ import {
   WaiverLinkPayload,
   waiverLinkPayloadSchema,
 } from '../types/donations';
-import { ClubInvoiceSettings } from '../types/invoice';
+import { ClubInvoiceSettings, DEFAULT_CLUB_INVOICE_SETTINGS } from '../types/invoice';
 import {
   Member,
+  escapeCsvFormulaCell,
   formatDateToGerman,
+  isInactiveMember,
   isInvoicePayer,
   isStandingOrderPayer,
   isValidIBAN,
   normalizeBankIdentifier,
+  sanitizeBankCsvCell,
 } from './sepaCalculator';
 
 /**
@@ -548,31 +551,77 @@ function normalizePersonKey(name: string): string {
     .trim();
 }
 
-function findMatchingMember(entryName: string, members: Member[]): Member | undefined {
-  const target = normalizePersonKey(entryName);
-  if (!target) return undefined;
+function findMatchingMembers(
+  entry: DonationEntry,
+  members: Member[]
+): { member?: Member; ambiguous: boolean; skippedInactive: boolean } {
+  const target = normalizePersonKey(entry.name);
+  if (!target) return { ambiguous: false, skippedInactive: false };
 
   // Exakter Vergleich auf "Vorname Nachname" oder "Nachname Vorname"
-  return members.find(m => {
+  const allMatches = members.filter(m => {
     const full = normalizePersonKey(m.fullName);
     const rev = normalizePersonKey(`${m.lastName} ${m.firstName}`);
     return full === target || rev === target;
   });
+
+  if (allMatches.length === 0) {
+    return { ambiguous: false, skippedInactive: false };
+  }
+
+  const activeMatches = allMatches.filter(m => !isInactiveMember(m));
+  if (activeMatches.length === 0) {
+    return { ambiguous: false, skippedInactive: true };
+  }
+  if (activeMatches.length === 1) {
+    return { member: activeMatches[0], ambiguous: false, skippedInactive: false };
+  }
+
+  // Bei Namensgleichheit nur übernehmen, wenn vorhandene E-Mail-Adresse eindeutig auflöst
+  const entryEmail = (entry.email || '').trim().toLowerCase();
+  if (entryEmail) {
+    const emailMatches = activeMatches.filter(
+      m => (m.email || '').trim().toLowerCase() === entryEmail
+    );
+    if (emailMatches.length === 1) {
+      return { member: emailMatches[0], ambiguous: false, skippedInactive: false };
+    }
+  }
+
+  return { ambiguous: true, skippedInactive: false };
 }
 
 /**
  * Ergänzt fehlende Adress-, E-Mail- und IBAN-Felder aus einer geladenen Mitgliederliste.
+ * Schließt ausgetretene/verstorbene Mitglieder standardmäßig aus und verhindert Fehlzuordnungen bei Namensgleichheit.
  * Bereits manuell eingetragene Felder werden nicht überschrieben.
  */
 export function enrichDonationEntriesFromMembers(
   entries: DonationEntry[],
   members: Member[]
-): { entries: DonationEntry[]; matchedCount: number } {
-  if (members.length === 0) return { entries, matchedCount: 0 };
+): {
+  entries: DonationEntry[];
+  matchedCount: number;
+  ambiguousNames: string[];
+  inactiveSkippedNames: string[];
+} {
+  if (members.length === 0) {
+    return { entries, matchedCount: 0, ambiguousNames: [], inactiveSkippedNames: [] };
+  }
   let matchedCount = 0;
+  const ambiguousNames: string[] = [];
+  const inactiveSkippedNames: string[] = [];
 
   const updated = entries.map(entry => {
-    const member = findMatchingMember(entry.name, members);
+    const { member, ambiguous, skippedInactive } = findMatchingMembers(entry, members);
+    if (ambiguous) {
+      ambiguousNames.push(entry.name);
+      return entry;
+    }
+    if (skippedInactive) {
+      inactiveSkippedNames.push(entry.name);
+      return entry;
+    }
     if (!member) return entry;
 
     const cleanMemberIban = normalizeBankIdentifier(member.iban || '');
@@ -605,7 +654,12 @@ export function enrichDonationEntriesFromMembers(
     return next;
   });
 
-  return { entries: updated, matchedCount };
+  return {
+    entries: updated,
+    matchedCount,
+    ambiguousNames: Array.from(new Set(ambiguousNames)),
+    inactiveSkippedNames: Array.from(new Set(inactiveSkippedNames)),
+  };
 }
 
 function getAllowanceLimitForYear(
@@ -625,42 +679,47 @@ function getAllowanceLimitForYear(
   };
 }
 
+function getAllowanceBucketInfo(
+  entry: DonationEntry
+): { key: string; year: string } | null {
+  if (entry.type === 'geldspende') return null;
+  const personKey = normalizePersonKey(entry.name);
+  if (!personKey) return null;
+  const yearMatch = (entry.billingYear || entry.waiverDate || entry.date || '').match(/(\d{4})/);
+  const year = yearMatch ? yearMatch[1] : 'gesamt';
+  return { key: `${personKey}|${entry.type}|${year}`, year };
+}
+
 /**
  * Berechnet Warnungen, falls je Person und Pauschalen-Art der Jahresfreibetrag (ab 2026: 3.300 € / 960 €, davor 3.000 € / 840 €)
  * überschritten wird.
  */
 export function computeAllowanceLimitWarnings(entries: DonationEntry[]): Record<string, string> {
-  const totals = new Map<string, { sum: number; type: 'uebungsleiter' | 'ehrenamt'; name: string }>();
+  const totals = new Map<string, { sumCents: number; type: 'uebungsleiter' | 'ehrenamt'; name: string }>();
 
   for (const entry of entries) {
-    if (entry.type === 'geldspende') continue;
-    const personKey = normalizePersonKey(entry.name);
-    if (!personKey) continue;
-    const yearMatch = (entry.billingYear || entry.waiverDate || entry.date || '').match(/(\d{4})/);
-    const year = yearMatch ? yearMatch[1] : 'gesamt';
-    const key = `${personKey}|${entry.type}|${year}`;
-    const existing = totals.get(key);
+    const info = getAllowanceBucketInfo(entry);
+    if (!info || entry.type === 'geldspende') continue;
+    const cents = Math.round(entry.amount * 100);
+    const existing = totals.get(info.key);
     if (existing) {
-      existing.sum += entry.amount;
+      existing.sumCents += cents;
     } else {
-      totals.set(key, { sum: entry.amount, type: entry.type, name: entry.name });
+      totals.set(info.key, { sumCents: cents, type: entry.type, name: entry.name });
     }
   }
 
   const warningsById: Record<string, string> = {};
   for (const entry of entries) {
-    if (entry.type === 'geldspende') continue;
-    const personKey = normalizePersonKey(entry.name);
-    if (!personKey) continue;
-    const yearMatch = (entry.billingYear || entry.waiverDate || entry.date || '').match(/(\d{4})/);
-    const year = yearMatch ? yearMatch[1] : 'gesamt';
-    const key = `${personKey}|${entry.type}|${year}`;
-    const bucket = totals.get(key);
+    const info = getAllowanceBucketInfo(entry);
+    if (!info || entry.type === 'geldspende') continue;
+    const bucket = totals.get(info.key);
     if (!bucket) continue;
-    const { limit, labelYear } = getAllowanceLimitForYear(entry.type, year);
-    if (bucket.sum > limit) {
+    const { limit, labelYear } = getAllowanceLimitForYear(entry.type, info.year);
+    if (bucket.sumCents > Math.round(limit * 100)) {
+      const sumEuro = (bucket.sumCents / 100).toFixed(2).replace('.', ',');
       warningsById[entry.id] =
-        `Jahresfreibetrag überschritten: ${bucket.sum.toFixed(2).replace('.', ',')} € > ${limit.toLocaleString('de-DE')} € (${DONATION_TYPE_SHORT_LABELS[entry.type]} ${labelYear})`;
+        `Jahresfreibetrag überschritten: ${sumEuro} € > ${limit.toLocaleString('de-DE')} € (${DONATION_TYPE_SHORT_LABELS[entry.type]} ${labelYear})`;
     }
   }
 
@@ -688,6 +747,45 @@ export function pruneGeneratedReceiptIds(ids: string[], entries: DonationEntry[]
     return Boolean(entry && isReceiptEligible(entry) && entry.status !== 'erledigt');
   });
   return next.length === ids.length ? ids : next;
+}
+
+/**
+ * Vergibt fortlaufende Belegnummern (ZB-JJJJ-NNNN) für noch nicht nummerierte Zuwendungen.
+ * Bereits vorhandene Belegnummern bleiben für Zweitschriften unverändert erhalten.
+ */
+export function assignSequentialReceiptNumbers(
+  targetIds: string[],
+  allEntries: DonationEntry[],
+  year: number = new Date().getFullYear()
+): { entries: DonationEntry[]; assignedById: Record<string, string> } {
+  const yearPrefix = `ZB-${year}-`;
+  let maxSeq = 0;
+  for (const item of allEntries) {
+    const num = (item.receiptNumber || '').trim();
+    if (num.startsWith(yearPrefix)) {
+      const seq = Number.parseInt(num.slice(yearPrefix.length), 10);
+      if (Number.isFinite(seq) && seq > maxSeq) {
+        maxSeq = seq;
+      }
+    }
+  }
+
+  const targetSet = new Set(targetIds);
+  const assignedById: Record<string, string> = {};
+  const updated = allEntries.map(entry => {
+    if (!targetSet.has(entry.id)) return entry;
+    const existing = (entry.receiptNumber || '').trim();
+    if (existing) {
+      assignedById[entry.id] = existing;
+      return entry;
+    }
+    maxSeq += 1;
+    const receiptNumber = `${yearPrefix}${String(maxSeq).padStart(4, '0')}`;
+    assignedById[entry.id] = receiptNumber;
+    return { ...entry, receiptNumber };
+  });
+
+  return { entries: updated, assignedById };
 }
 
 /**
@@ -747,6 +845,34 @@ export function getClubSettingsReceiptErrors(clubSettings: ClubInvoiceSettings):
     errors.push('Begünstigter Zweck in Stammdaten fehlt');
   }
   return errors;
+}
+
+/**
+ * Prüft auf hinterlegte Muster-/Demo-Stammdaten (Dummy-Steuernummer, Platzhalter-IBAN etc.).
+ */
+export function isPlaceholderClubIban(iban: string): boolean {
+  return normalizeBankIdentifier(iban) === DEFAULT_CLUB_INVOICE_SETTINGS.iban;
+}
+
+export function isPlaceholderTaxNumber(taxOfficeNumber: string): boolean {
+  return (taxOfficeNumber || '').trim() === DEFAULT_CLUB_INVOICE_SETTINGS.taxOfficeNumber;
+}
+
+export function getClubPlaceholderWarnings(clubSettings: ClubInvoiceSettings): string[] {
+  const warnings: string[] = [];
+  if (isPlaceholderTaxNumber(clubSettings.taxOfficeNumber)) {
+    warnings.push(`Muster-Steuernummer (${DEFAULT_CLUB_INVOICE_SETTINGS.taxOfficeNumber})`);
+  }
+  if (isPlaceholderClubIban(clubSettings.iban)) {
+    warnings.push(`Muster-IBAN (${DEFAULT_CLUB_INVOICE_SETTINGS.iban})`);
+  }
+  if (normalizeBankIdentifier(clubSettings.creditorId) === DEFAULT_CLUB_INVOICE_SETTINGS.creditorId) {
+    warnings.push(`Muster-Gläubiger-ID (${DEFAULT_CLUB_INVOICE_SETTINGS.creditorId})`);
+  }
+  if (clubSettings.presidentName.trim() === DEFAULT_CLUB_INVOICE_SETTINGS.presidentName) {
+    warnings.push(`Muster-Vorstandsname (${DEFAULT_CLUB_INVOICE_SETTINGS.presidentName})`);
+  }
+  return warnings;
 }
 
 /**
@@ -863,19 +989,30 @@ export function integerToGermanWord(n: number): string {
   if (!Number.isFinite(n) || n < 0) return 'null';
   const intVal = Math.floor(n);
   if (intVal === 0) return 'null';
-  if (intVal >= 1_000_000) return String(intVal);
+  if (intVal >= 1_000_000_000) return String(intVal);
 
-  const thousands = Math.floor(intVal / 1000);
-  const remainder = intVal % 1000;
+  const millions = Math.floor(intVal / 1_000_000);
+  const subMillion = intVal % 1_000_000;
+  const thousands = Math.floor(subMillion / 1000);
+  const remainder = subMillion % 1000;
 
-  let result = '';
+  const parts: string[] = [];
+  if (millions > 0) {
+    parts.push(millions === 1 ? 'eine Million' : `${convertBelow1000(millions, false)} Millionen`);
+  }
+
+  let belowMillion = '';
   if (thousands > 0) {
-    result += `${convertBelow1000(thousands, false)}tausend`;
+    belowMillion += `${convertBelow1000(thousands, false)}tausend`;
   }
   if (remainder > 0) {
-    result += convertBelow1000(remainder, true);
+    belowMillion += convertBelow1000(remainder, true);
   }
-  return result;
+  if (belowMillion) {
+    parts.push(belowMillion);
+  }
+
+  return parts.join(' ');
 }
 
 /**
@@ -915,15 +1052,15 @@ export function generatePayoutAuditCsv(entries: DonationEntry[]): string {
   ];
 
   const rows = payouts.map(e => [
-    sanitizeText(e.name),
+    escapeCsvFormulaCell(e.name),
     DONATION_TYPE_SHORT_LABELS[e.type],
     e.type === 'uebungsleiter' ? '§ 3 Nr. 26 EStG' : e.type === 'ehrenamt' ? '§ 3 Nr. 26a EStG' : 'Spende',
-    sanitizeText(e.activity),
+    escapeCsvFormulaCell(e.activity),
     e.amount.toFixed(2).replace('.', ','),
-    normalizeBankIdentifier(e.iban),
-    normalizeBankIdentifier(e.bic),
-    formatDateToGerman(e.date),
-    sanitizeText(e.notes),
+    escapeCsvFormulaCell(normalizeBankIdentifier(e.iban)),
+    escapeCsvFormulaCell(normalizeBankIdentifier(e.bic)),
+    escapeCsvFormulaCell(formatDateToGerman(e.date)),
+    escapeCsvFormulaCell(e.notes),
   ]);
 
   const csvBody = Papa.unparse({ fields: headers, data: rows }, { delimiter: ';', quotes: true });
@@ -953,16 +1090,18 @@ export function generatePayoutSepaCsv(
     e => e.status === 'auszahlung' && e.amount > 0 && isRealSepaIban(e.iban)
   );
   const defaultYear = String(new Date().getFullYear());
-  const senderIban = normalizeBankIdentifier(clubSettings.iban || '');
+  const senderIban = sanitizeBankCsvCell(normalizeBankIdentifier(clubSettings.iban || ''), true);
 
   if (settings.format === 'compact') {
     const headers = ['Empfänger', 'IBAN', 'BIC', 'Betrag', 'Verwendungszweck'];
     const rows = exportable.map(e => [
-      sanitizeText(e.name),
-      normalizeBankIdentifier(e.iban),
-      normalizeBankIdentifier(e.bic),
+      sanitizeBankCsvCell(e.name),
+      sanitizeBankCsvCell(normalizeBankIdentifier(e.iban)),
+      sanitizeBankCsvCell(normalizeBankIdentifier(e.bic)),
       e.amount.toFixed(2).replace('.', ','),
-      formatTransferText(settings.purposePattern, e, extractYearFromDate(e.billingYear) || defaultYear).slice(0, 140),
+      sanitizeBankCsvCell(
+        formatTransferText(settings.purposePattern, e, extractYearFromDate(e.billingYear) || defaultYear)
+      ).slice(0, 140),
     ]);
     const csvBody = Papa.unparse({ fields: headers, data: rows }, { delimiter: ';', quotes: true });
     return `\uFEFF${csvBody}`;
@@ -981,13 +1120,13 @@ export function generatePayoutSepaCsv(
   const rows = exportable.map(e => {
     const entryYear = extractYearFromDate(e.billingYear) || defaultYear;
     return [
-      formatTransferText(settings.templateNamePattern, e, entryYear).slice(0, 70),
+      sanitizeBankCsvCell(formatTransferText(settings.templateNamePattern, e, entryYear), true).slice(0, 70),
       senderIban,
-      sanitizeText(e.name),
-      normalizeBankIdentifier(e.iban),
-      normalizeBankIdentifier(e.bic),
+      sanitizeBankCsvCell(e.name, true),
+      sanitizeBankCsvCell(normalizeBankIdentifier(e.iban), true),
+      sanitizeBankCsvCell(normalizeBankIdentifier(e.bic), true),
       e.amount.toFixed(2).replace('.', ','),
-      formatTransferText(settings.purposePattern, e, entryYear).slice(0, 140),
+      sanitizeBankCsvCell(formatTransferText(settings.purposePattern, e, entryYear), true).slice(0, 140),
     ];
   });
 
@@ -1024,10 +1163,6 @@ export function encodeWaiverLinkPayload(payload: WaiverLinkPayload): string {
     clubName: payload.clubName,
   };
   const optionalKeys = [
-    'street',
-    'zipCity',
-    'email',
-    'iban',
     'activity',
     'billingYear',
     'claimBasis',
@@ -1056,13 +1191,10 @@ export function buildWaiverLinkPayload(
   entry: DonationEntry,
   clubSettings: ClubInvoiceSettings
 ): WaiverLinkPayload {
+  // Datenminimierung (Art. 5 Abs. 1 lit. c DSGVO): Anschrift, E-Mail und IBAN werden nicht im URL-Token kodiert.
   return {
     entryId: entry.id,
     name: entry.name,
-    street: entry.street,
-    zipCity: entry.zipCity,
-    email: '', // Keine ungenutzte E-Mail-PII im Link-Token kodieren
-    iban: '', // Aus Datenschutzgründen keine Bankverbindung unverschlüsselt im Link-Token kodieren
     type: entry.type === 'uebungsleiter' ? 'uebungsleiter' : 'ehrenamt',
     amount: entry.amount,
     activity: entry.activity || DONATION_TYPE_SHORT_LABELS[entry.type],
@@ -1123,6 +1255,8 @@ export function buildTreasurerEmailHref(
     `Du kannst frei entscheiden, ob du dir den Betrag auszahlen lassen möchtest oder freiwillig auf die Auszahlung verzichtest (Rückspende mit Zuwendungsbestätigung).`,
     '',
     actionBlock,
+    '',
+    `Datenschutzhinweis (Art. 13 DSGVO): Verarbeitung ausschließlich zur Abwicklung dieser Pauschale/Zuwendungsbestätigung (Details auf der Erklärungsseite). Hinweis: Standard-E-Mail ist nicht Ende-zu-Ende-verschlüsselt.`,
     '',
     `Vielen Dank für dein Engagement!`,
     `Mit musikalischen Grüßen`,

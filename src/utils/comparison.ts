@@ -1,5 +1,5 @@
 import Papa from 'papaparse';
-import { ContributionResult, PayerGroup } from './sepaCalculator';
+import { ContributionResult, PayerGroup, escapeCsvFormulaCell } from './sepaCalculator';
 import { FeeRuleSet } from '../types/rules';
 
 export type DeltaStatus = 'increased' | 'decreased' | 'unchanged' | 'new' | 'removed';
@@ -164,11 +164,11 @@ export function generateComparisonAuditCsv(
     'Mitglieds-Name',
     'Status',
     'Alter',
-    `Beitrag (${targetName})`,
-    `Beitrag (${baselineName})`,
+    escapeCsvFormulaCell(`Beitrag (${targetName})`),
+    escapeCsvFormulaCell(`Beitrag (${baselineName})`),
     'Differenz (€)',
-    `Begründung (${targetName})`,
-    `Begründung (${baselineName})`,
+    escapeCsvFormulaCell(`Begründung (${targetName})`),
+    escapeCsvFormulaCell(`Begründung (${baselineName})`),
   ];
 
   const rows: (string | number)[][] = [];
@@ -182,18 +182,18 @@ export function generateComparisonAuditCsv(
       const sign = mDelta.deltaFee > 0 ? '+' : '';
 
       rows.push([
-        pDelta.payerId,
-        pDelta.payerName,
-        iban,
-        mDelta.memberId,
-        mDelta.fullName,
-        tm?.status || '',
+        escapeCsvFormulaCell(pDelta.payerId),
+        escapeCsvFormulaCell(pDelta.payerName),
+        escapeCsvFormulaCell(iban),
+        escapeCsvFormulaCell(mDelta.memberId),
+        escapeCsvFormulaCell(mDelta.fullName),
+        escapeCsvFormulaCell(tm?.status || ''),
         tm?.age ?? '',
         mDelta.targetFee.toFixed(2).replace('.', ','),
         mDelta.baselineFee.toFixed(2).replace('.', ','),
         `${sign}${mDelta.deltaFee.toFixed(2).replace('.', ',')}`,
-        mDelta.targetReason,
-        mDelta.baselineReason,
+        escapeCsvFormulaCell(mDelta.targetReason),
+        escapeCsvFormulaCell(mDelta.baselineReason),
       ]);
     });
   });

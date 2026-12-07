@@ -1,5 +1,5 @@
 import React from 'react';
-import { InvoiceDocumentData, ClubInvoiceSettings } from '../types/invoice';
+import { InvoiceDocumentData, ClubInvoiceSettings, isSafeLogoUrl } from '../types/invoice';
 
 interface InvoiceDocumentProps {
   data: InvoiceDocumentData;
@@ -8,12 +8,23 @@ interface InvoiceDocumentProps {
   isPrintPreview?: boolean;
 }
 
+export function resolveSafeLogoSrc(logoUrl: string, baseUrl: string = import.meta.env.BASE_URL || './'): string {
+  const clean = (logoUrl || '').trim();
+  const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+  const defaultLogo = `${normalizedBase}szi_wappen.svg`;
+  if (!clean || clean === '/szi_wappen.svg' || clean === './szi_wappen.svg') {
+    return defaultLogo;
+  }
+  return isSafeLogoUrl(clean) ? clean : defaultLogo;
+}
+
 export function InvoiceDocument({
   data,
   settings,
   qrDataUrl,
   isPrintPreview = false,
 }: InvoiceDocumentProps): React.JSX.Element {
+  const safeLogoSrc = resolveSafeLogoSrc(settings.logoUrl);
   // Formatierte Beträge
   const formatEuro = (amount: number) =>
     amount.toFixed(2).replace('.', ',') + ' €';
@@ -36,7 +47,7 @@ export function InvoiceDocument({
         <div className="flex justify-between items-start border-b border-stone-200 pb-2.5 mb-3.5">
           <div className="flex items-center gap-2.5">
             <img
-              src={settings.logoUrl || '/szi_wappen.svg'}
+              src={safeLogoSrc}
               alt="Vereinswappen"
               className="h-12 w-12 object-contain"
               onError={(e) => {

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  assignSequentialReceiptNumbers,
   buildTreasurerEmailHref,
   buildWaiverShareUrl,
   computeAllowanceLimitWarnings,
@@ -12,11 +13,15 @@ import {
   formatWaiverDeclarationText,
   generatePayoutAuditCsv,
   generatePayoutSepaCsv,
+  getClubPlaceholderWarnings,
   getClubSettingsReceiptErrors,
   getEntryReceiptErrors,
   getReceiptValidationErrors,
   getTaxExemptionValidityWarning,
+  integerToGermanWord,
   isLocalOriginUrl,
+  isPlaceholderClubIban,
+  isPlaceholderTaxNumber,
   isValidCalendarDateInput,
   numberToGermanCurrencyWords,
   parseDonationType,
@@ -457,9 +462,18 @@ describe('donationParser & Exporters', () => {
     expect(decoded.name).toBe('Jörg Müller-Übel');
     expect(decoded.amount).toBe(750);
     expect(decoded.type).toBe('uebungsleiter');
-    // Sensible E-Mail und IBAN dürfen nicht im Direkt-Link kodiert werden
-    expect(decoded.email).toBe('');
-    expect(decoded.iban).toBe('');
+    // Sensible E-Mail, IBAN und Wohnanschrift dürfen nicht im Direkt-Link kodiert werden
+    expect('email' in decoded).toBe(false);
+    expect('iban' in decoded).toBe(false);
+    expect('street' in decoded).toBe(false);
+    expect('zipCity' in decoded).toBe(false);
+    const rawDecoded = JSON.parse(
+      Buffer.from(token.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf-8')
+    );
+    expect(rawDecoded.email).toBeUndefined();
+    expect(rawDecoded.iban).toBeUndefined();
+    expect(rawDecoded.street).toBeUndefined();
+    expect(rawDecoded.zipCity).toBeUndefined();
 
     // Leerer Vereinsname im Settings-Objekt bricht den Link nicht
     const emptyClubUrl = buildWaiverShareUrl(
@@ -505,6 +519,7 @@ describe('donationParser & Exporters', () => {
     expect(decodedHref).toContain('Ausschussbeschluss vom 23.11.2026');
     expect(decodedHref).toContain('Fällig am: 31.12.2026');
     expect(decodedHref).toContain('960,00 €');
+    expect(decodedHref).toContain('Datenschutzhinweis (Art. 13 DSGVO)');
     expect(decodedHref.toLowerCase()).not.toContain('docusign');
   });
 
@@ -640,10 +655,6 @@ describe('donationParser & Exporters', () => {
     const legacyToken = encodeWaiverLinkPayload({
       entryId: 'old-1',
       name: 'Legacy Person',
-      street: '',
-      zipCity: '',
-      email: '',
-      iban: '',
       type: 'ehrenamt',
       amount: 500,
       activity: 'Kassier',
@@ -655,10 +666,14 @@ describe('donationParser & Exporters', () => {
       clubAddress: '',
       recipientEmail: '',
     });
-    // Entferne neue Keys manuell aus JSON zur Simulation eines alten Links
+    // Entferne neue Keys manuell aus JSON und ergänze Alt-PII zur Simulation eines alten Links
     const rawJson = JSON.stringify({
       entryId: 'old-1',
       name: 'Legacy Person',
+      street: 'Alte Straße 1',
+      zipCity: '88456 Ingoldingen',
+      email: 'legacy@example.com',
+      iban: 'DE89370400440532013000',
       type: 'ehrenamt',
       amount: 500,
       activity: 'Kassier',
@@ -674,6 +689,8 @@ describe('donationParser & Exporters', () => {
     expect(decoded.billingYear).toBe('');
     expect(decoded.claimBasis).toBe('');
     expect(decoded.dueDate).toBe('');
+    expect('street' in decoded).toBe(false);
+    expect('iban' in decoded).toBe(false);
     expect(legacyToken.length).toBeGreaterThan(10);
   });
 
@@ -800,5 +817,398 @@ describe('donationParser & Exporters', () => {
     ];
 
     expect(pruneGeneratedReceiptIds(['r1', 'r2', 'r3', 'deleted'], baseEntries)).toEqual(['r1']);
+  });
+
+  it('neutralisiert CSV Formula Injection (=, +, -, @) in Auszahlungs-Prüfbericht und Bank-CSV', () => {
+    const maliciousEntries: DonationEntry[] = [
+      {
+        id: 'inj-1',
+        name: '=HYPERLINK("https://evil.example","Klick")',
+        street: 'Weg 1',
+        zipCity: '88456 Ingoldingen',
+        email: '',
+        iban: 'DE89370400440532013000',
+        bic: 'COBADEFFXXX',
+        type: 'ehrenamt',
+        amount: 120,
+        activity: '+cmd|"/C calc"!A0;Semikolon',
+        date: '01.10.2026',
+        waiverDate: '',
+        status: 'auszahlung',
+        selected: true,
+        notes: '@SUM(1+1)*cmd',
+      },
+      {
+        id: 'inj-2',
+        name: '-2+3+cmd',
+        street: '',
+        zipCity: '',
+        email: '',
+        iban: 'DE23100000001234567890',
+        bic: '',
+        type: 'ehrenamt',
+        amount: 50,
+        activity: '=1+1',
+        date: '01.10.2026',
+        waiverDate: '',
+        status: 'auszahlung',
+        selected: true,
+        notes: '',
+      },
+      {
+        id: 'inj-3',
+        name: 'Ungueltige Bankdaten',
+        street: '',
+        zipCity: '',
+        email: '',
+        iban: '=HYPERLINK("https://evil.example")',
+        bic: '+CMD()',
+        type: 'ehrenamt',
+        amount: 50,
+        activity: 'Test',
+        date: '01.10.2026',
+        waiverDate: '',
+        status: 'auszahlung',
+        selected: true,
+        notes: '',
+      },
+    ];
+
+    const auditCsv = generatePayoutAuditCsv(maliciousEntries);
+    expect(auditCsv).toContain('"\'=HYPERLINK(""https://evil.example"",""Klick"")"');
+    expect(auditCsv).toContain('"\'+cmd|""/C calc""!A0;Semikolon"');
+    expect(auditCsv).toContain('"\'@SUM(1+1)*cmd"');
+    expect(auditCsv).toContain('"\'-2+3+cmd"');
+    expect(auditCsv).toContain('"\'=HYPERLINK(""HTTPS://EVIL.EXAMPLE"")"');
+    expect(auditCsv).toContain('"\'+CMD()"');
+
+    const sepaCsv = generatePayoutSepaCsv(
+      maliciousEntries,
+      DEFAULT_CLUB_INVOICE_SETTINGS,
+      DEFAULT_TRANSFER_EXPORT_SETTINGS
+    );
+    const lines = sepaCsv.slice(1).split('\n');
+    expect(lines[1]).not.toMatch(/;[=+\-@]/);
+    expect(lines[1]).toContain('HYPERLINK(""https://evil.example"",""Klick"")');
+    expect(lines[1]).not.toContain('A0;Semikolon');
+    expect(lines[2]).not.toMatch(/;[=+\-@]/);
+  });
+
+  it('überspringt mehrdeutige Namen sowie inaktive Mitglieder bei der Datenanreicherung (M2)', () => {
+    const entries: DonationEntry[] = [
+      {
+        id: 'm-1',
+        name: 'Max Müller',
+        street: '',
+        zipCity: '',
+        email: '',
+        iban: '',
+        bic: '',
+        type: 'ehrenamt',
+        amount: 100,
+        activity: '',
+        date: '',
+        waiverDate: '',
+        status: 'entwurf',
+        selected: true,
+        notes: '',
+      },
+      {
+        id: 'm-2',
+        name: 'Erika Alt',
+        street: '',
+        zipCity: '',
+        email: '',
+        iban: '',
+        bic: '',
+        type: 'ehrenamt',
+        amount: 100,
+        activity: '',
+        date: '',
+        waiverDate: '',
+        status: 'entwurf',
+        selected: true,
+        notes: '',
+      },
+      {
+        id: 'm-3',
+        name: 'Max Müller',
+        street: '',
+        zipCity: '',
+        email: 'junior@example.com',
+        iban: '',
+        bic: '',
+        type: 'ehrenamt',
+        amount: 100,
+        activity: '',
+        date: '',
+        waiverDate: '',
+        status: 'entwurf',
+        selected: true,
+        notes: '',
+      },
+    ];
+
+    const baseMember: Member = {
+      rowIndex: 1,
+      id: '1',
+      firstName: 'Max',
+      lastName: 'Müller',
+      fullName: 'Max Müller',
+      status: 'active',
+      birthDate: '01.01.1970',
+      age: 56,
+      accountHolder: 'Max Müller',
+      iban: 'DE89370400440532013000',
+      bic: '',
+      sepaMandate: '',
+      signatureDate: '',
+      parent1: '0',
+      parent2: '0',
+      partner: '0',
+      boardFunction: '',
+      clubFunction: '',
+      otherFunction: '',
+      maskGroup: '',
+      danceGroup: '',
+      comment: '',
+      street: 'Vaterweg 1',
+      zipCity: '88456 Ingoldingen',
+      email: 'senior@example.com',
+      raw: [],
+    };
+
+    const members: Member[] = [
+      baseMember,
+      {
+        ...baseMember,
+        id: '2',
+        iban: 'DE23100000001234567890',
+        street: 'Sohnweg 2',
+        email: 'junior@example.com',
+      },
+      {
+        ...baseMember,
+        id: '3',
+        firstName: 'Erika',
+        lastName: 'Alt',
+        fullName: 'Erika Alt',
+        status: 'resigned',
+        street: 'Altweg 9',
+        email: 'alt@example.com',
+      },
+    ];
+
+    const result = enrichDonationEntriesFromMembers(entries, members);
+    expect(result.matchedCount).toBe(1);
+    expect(result.ambiguousNames).toEqual(['Max Müller']);
+    expect(result.inactiveSkippedNames).toEqual(['Erika Alt']);
+    expect(result.entries[0].iban).toBe(''); // Mehrdeutig -> nicht blind übernommen
+    expect(result.entries[1].street).toBe(''); // Ausgetreten -> übersprungen
+    expect(result.entries[2].iban).toBe('DE23100000001234567890'); // Per E-Mail eindeutig aufgelöst
+  });
+
+  it('vergibt fortlaufende Belegnummern, wandelt Millionenbeträge in Zahlwörter und erkennt Platzhalter-Stammdaten', () => {
+    const e1: DonationEntry = {
+      id: 'b-1',
+      name: 'Spender Eins',
+      street: 'S 1',
+      zipCity: '88456 I',
+      email: '',
+      iban: '',
+      bic: '',
+      type: 'geldspende',
+      amount: 100,
+      activity: '',
+      date: '01.11.2026',
+      waiverDate: '',
+      status: 'bereit',
+      selected: true,
+      notes: '',
+      receiptNumber: 'ZB-2026-0005',
+    };
+    const e2: DonationEntry = {
+      ...e1,
+      id: 'b-2',
+      name: 'Spender Zwei',
+      receiptNumber: '',
+    };
+
+    const numbered = assignSequentialReceiptNumbers(['b-1', 'b-2'], [e1, e2], 2026);
+    expect(numbered.assignedById['b-1']).toBe('ZB-2026-0005');
+    expect(numbered.assignedById['b-2']).toBe('ZB-2026-0006');
+    expect(numbered.entries[1].receiptNumber).toBe('ZB-2026-0006');
+
+    expect(integerToGermanWord(1_000_000)).toBe('eine Million');
+    expect(numberToGermanCurrencyWords(2_350_000)).toBe(
+      '---zwei Millionen dreihundertfünfzigtausend Euro---'
+    );
+
+    expect(isPlaceholderTaxNumber(DEFAULT_CLUB_INVOICE_SETTINGS.taxOfficeNumber)).toBe(true);
+    expect(isPlaceholderClubIban(DEFAULT_CLUB_INVOICE_SETTINGS.iban)).toBe(true);
+    expect(getClubPlaceholderWarnings(DEFAULT_CLUB_INVOICE_SETTINGS).length).toBeGreaterThanOrEqual(3);
+    expect(
+      getClubPlaceholderWarnings({
+        ...DEFAULT_CLUB_INVOICE_SETTINGS,
+        taxOfficeNumber: '54001/98765',
+        iban: 'DE89370400440532013000',
+        creditorId: 'DE89ZZZ00000000001',
+        presidentName: 'Max Real',
+      })
+    ).toEqual([]);
+  });
+
+  it('verhindert Floating-Point-Fehlwarnungen an der Freibetragsgrenze, prüft Belegnummern jahresübergreifend und prüft weitere Matching-Fälle', () => {
+    // Exakt 960,00 € trotz binärer Gleitkomma-Addition (120.1 + 120.2 + 719.7 = 960.0000000000001)
+    const exactLimitEntries: DonationEntry[] = [
+      {
+        id: 'fp-1',
+        name: 'Grenzfall Tester',
+        street: '',
+        zipCity: '',
+        email: '',
+        iban: '',
+        bic: '',
+        type: 'ehrenamt',
+        amount: 120.1,
+        activity: 'A',
+        billingYear: '2026',
+        date: '01.02.2026',
+        waiverDate: '',
+        status: 'entwurf',
+        selected: true,
+        notes: '',
+      },
+      {
+        id: 'fp-2',
+        name: 'Grenzfall Tester',
+        street: '',
+        zipCity: '',
+        email: '',
+        iban: '',
+        bic: '',
+        type: 'ehrenamt',
+        amount: 120.2,
+        activity: 'B',
+        billingYear: '2026',
+        date: '01.03.2026',
+        waiverDate: '',
+        status: 'entwurf',
+        selected: true,
+        notes: '',
+      },
+      {
+        id: 'fp-3',
+        name: 'Grenzfall Tester',
+        street: '',
+        zipCity: '',
+        email: '',
+        iban: '',
+        bic: '',
+        type: 'ehrenamt',
+        amount: 719.7,
+        activity: 'C',
+        billingYear: '2026',
+        date: '01.04.2026',
+        waiverDate: '',
+        status: 'entwurf',
+        selected: true,
+        notes: '',
+      },
+    ];
+    expect(computeAllowanceLimitWarnings(exactLimitEntries)).toEqual({});
+
+    // Jahresübergreifende Belegnummern: ZB-2025-0010 beeinflusst 2026 nicht
+    const prevYearEntry: DonationEntry = {
+      ...exactLimitEntries[0],
+      id: 'prev-year',
+      receiptNumber: 'ZB-2025-0010',
+    };
+    const currYearEntry: DonationEntry = {
+      ...exactLimitEntries[1],
+      id: 'curr-year',
+      receiptNumber: '',
+    };
+    const crossYear = assignSequentialReceiptNumbers(['curr-year'], [prevYearEntry, currYearEntry], 2026);
+    expect(crossYear.assignedById['curr-year']).toBe('ZB-2026-0001');
+    expect(crossYear.entries[0].receiptNumber).toBe('ZB-2025-0010');
+
+    expect(integerToGermanWord(1_000_001)).toBe('eine Million eins');
+
+    // Erweiterte Matching-Fälle: "Nachname, Vorname" case-insensitiv, 1 aktiver + 1 verstorbener Treffer selben Namens, Deduplizierung
+    const baseMember: Member = {
+      rowIndex: 1,
+      id: '10',
+      firstName: 'Anna',
+      lastName: 'Meier',
+      fullName: 'Anna Meier',
+      status: 'active',
+      birthDate: '01.01.1985',
+      age: 41,
+      accountHolder: 'Anna Meier',
+      iban: 'DE89370400440532013000',
+      bic: '',
+      sepaMandate: '',
+      signatureDate: '',
+      parent1: '0',
+      parent2: '0',
+      partner: '0',
+      boardFunction: '',
+      clubFunction: '',
+      otherFunction: '',
+      maskGroup: '',
+      danceGroup: '',
+      comment: '',
+      street: 'Aktivweg 1',
+      zipCity: '88456 Ingoldingen',
+      email: 'anna.aktiv@example.com',
+      raw: [],
+    };
+    const members: Member[] = [
+      baseMember,
+      {
+        ...baseMember,
+        id: '11',
+        status: 'deceased',
+        street: 'Altweg 99',
+        iban: 'DE23100000001234567890',
+      },
+      {
+        ...baseMember,
+        id: '12',
+        firstName: 'Karl',
+        lastName: 'Doppelt',
+        fullName: 'Karl Doppelt',
+        email: 'karl1@example.com',
+      },
+      {
+        ...baseMember,
+        id: '13',
+        firstName: 'Karl',
+        lastName: 'Doppelt',
+        fullName: 'Karl Doppelt',
+        email: 'karl2@example.com',
+      },
+      {
+        ...baseMember,
+        id: '14',
+        firstName: 'Paul',
+        lastName: 'Weg',
+        fullName: 'Paul Weg',
+        status: 'deceased',
+      },
+    ];
+
+    const matchEntries: DonationEntry[] = [
+      { ...exactLimitEntries[0], id: 'k1', name: 'meier, anna' },
+      { ...exactLimitEntries[0], id: 'k2', name: 'Karl Doppelt' },
+      { ...exactLimitEntries[0], id: 'k3', name: 'Karl Doppelt' },
+      { ...exactLimitEntries[0], id: 'k4', name: 'Paul Weg' },
+    ];
+    const enriched = enrichDonationEntriesFromMembers(matchEntries, members);
+    expect(enriched.matchedCount).toBe(1);
+    expect(enriched.entries[0].street).toBe('Aktivweg 1'); // Verstorbener Namensvetter ignoriert -> eindeutiger aktiver Treffer
+    expect(enriched.ambiguousNames).toEqual(['Karl Doppelt']); // Dedupliziert
+    expect(enriched.inactiveSkippedNames).toEqual(['Paul Weg']);
   });
 });

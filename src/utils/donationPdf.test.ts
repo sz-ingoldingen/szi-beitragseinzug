@@ -6,6 +6,7 @@ import { PDFArray, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import {
   generateBatchDonationReceiptsPdf,
   generatePayoutVoucherPdf,
+  generateSingleDonationReceiptPdf,
   generateWaiverChoicePdf,
   sanitizeForWinAnsi,
 } from './donationPdf';
@@ -149,6 +150,8 @@ describe('donationPdf (BMF Anlage 3 Sammel-PDF & Belege)', () => {
     });
     const waiverText = await extractPageContent(waiverBytes);
     expect(waiverText).toContain('Erklärung zur Auszahlung oder zum Verzicht auf die Vergütung');
+    expect(waiverText).toContain('Vorgangs-ID:');
+    expect(waiverText).toContain('demo-5');
     expect(waiverText).toContain('1. Vorstand / 2026');
     expect(waiverText).toContain('Ausschussbeschluss vom 23.11.2026');
     expect(waiverText).not.toContain('Fällig am:');
@@ -199,8 +202,39 @@ describe('donationPdf (BMF Anlage 3 Sammel-PDF & Belege)', () => {
     expect(decisionGroup.getOptions()).toEqual(['auszahlung', 'verzicht']);
   });
 
-  it('bereinigt Nicht-WinAnsi-Sonderzeichen sicher für Standard-PDF-Schriften (inkl. Zeilenumbrüchen)', () => {
+  it('transliteriert Sonderzeichen außerhalb von WinAnsi statt sie kommentarlos zu löschen (N2)', () => {
     expect(sanitizeForWinAnsi('Test – „Zitat“ €\näöüß 🎉')).toBe('Test - "Zitat" € äöüß ');
+    expect(sanitizeForWinAnsi('Łukasz Śliwiński / Erdoğan / Dvořák')).toBe(
+      'Lukasz Sliwinski / Erdogan / Dvorák'
+    );
+    expect(sanitizeForWinAnsi('Ba\u0308cker')).toBe('Bäcker');
+  });
+
+  it('erzeugt Einzel-PDF mit Belegnummer, Duplikat-Vermerk bei Status Erledigt sowie sauberem Textumbruch', async () => {
+    const templateBytes = fs.readFileSync(templatePath);
+    const doneEntry = {
+      ...createDemoDonationEntries(2026)[0],
+      name: 'Łukasz Sehr-Langer-Doppelname-Empfänger-Mit-Viel-Text-In-Der-Box',
+      street: 'Sehr lange Straßenbezeichnung mit Zusätzen und Hausnummer 123a Hinterhaus',
+      zipCity: '88456 Ingoldingen-Winterstettenstadt im Landkreis Biberach',
+      amount: 1_000_001,
+      status: 'erledigt' as const,
+      receiptNumber: 'ZB-2026-0007',
+    };
+
+    const singleBytes = await generateSingleDonationReceiptPdf(
+      doneEntry,
+      DEFAULT_CLUB_INVOICE_SETTINGS,
+      templateBytes,
+      '06.12.2026'
+    );
+    const singleDoc = await PDFDocument.load(singleBytes);
+    expect(singleDoc.getPageCount()).toBe(1);
+    const singleText = decodeStreamsFromPage(singleDoc, 0);
+    expect(singleText).toContain('Beleg-Nr.: ZB-2026-0007');
+    expect(singleText).toContain('ZWEITSCHRIFT / DUPLIKAT');
+    expect(singleText).toContain('Lukasz');
+    expect(singleText).toContain('eine Million eins Euro');
   });
 
   it('crasht nicht bei Zeilenumbrüchen im Zweck oder langen Beträgen in Buchstaben (z. B. 2.478,99 €)', async () => {

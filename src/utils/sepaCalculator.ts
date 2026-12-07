@@ -1295,6 +1295,42 @@ function sanitizeCsvText(value: string): string {
 }
 
 /**
+ * Entschärft potenzielle CSV-Formel-Injection (=, +, -, @, Tab, CR am Zellenanfang)
+ * für Prüfberichte / Tabellenkalkulationen durch Voranstellen eines Apostrophs.
+ * Reine signierte Betrags-/Differenzwerte (z. B. "+5,00" oder "-12,50") bleiben unberührt.
+ */
+export function escapeCsvFormulaCell(value: string | number): string {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : '';
+  }
+  const clean = sanitizeCsvText(value);
+  if (!clean) return '';
+  if (/^[+-]\d+(?:[.,]\d+)?$/.test(clean)) {
+    return clean;
+  }
+  if (/^[=+\-@\t\r]/.test(clean)) {
+    return `'${clean}`;
+  }
+  return clean;
+}
+
+/**
+ * Bereinigt Textzellen für Bank-Import-CSVs (SEPA-Lastschrift / Überweisung):
+ * Entfernt führende Formel-Triggerzeichen (=, +, -, @), damit weder Tabellenkalkulationen
+ * Formeln ausführen noch Bank-Importer über ein führendes Apostroph stolpern.
+ */
+export function sanitizeBankCsvCell(value: string, replaceSemicolon = false): string {
+  let clean = sanitizeCsvText(value);
+  while (/^[=+\-@]/.test(clean)) {
+    clean = clean.slice(1).trim();
+  }
+  if (replaceSemicolon) {
+    clean = clean.replace(/;/g, ',');
+  }
+  return clean;
+}
+
+/**
  * Formatiert ein Datum ins deutsche TT.MM.JJJJ-Format (z. B. aus YYYY-MM-DD oder D.M.YYYY).
  */
 export function formatDateToGerman(dateStr: string): string {
@@ -1358,12 +1394,12 @@ export function generateSepaCsv(
     ];
 
     const rows = exportableGroups.map(g => [
-      sanitizeCsvText(g.payerName),
-      normalizeBankIdentifier(g.iban),
-      normalizeBankIdentifier(g.bic),
-      sanitizeCsvText(g.mandate),
+      sanitizeBankCsvCell(g.payerName),
+      sanitizeBankCsvCell(normalizeBankIdentifier(g.iban)),
+      sanitizeBankCsvCell(normalizeBankIdentifier(g.bic)),
+      sanitizeBankCsvCell(g.mandate),
       formatDateToGerman(g.signatureDate),
-      cleanPurpose,
+      sanitizeBankCsvCell(cleanPurpose),
       g.totalAmount.toFixed(2).replace('.', ','),
     ]);
 
@@ -1401,19 +1437,19 @@ export function generateSepaCsv(
     'Abweichender Zahlungsempfänger',
   ];
 
-  const creditorIban = normalizeBankIdentifier(options.creditorIban || '');
-  const creditorId = normalizeBankIdentifier(options.creditorId || '');
+  const creditorIban = sanitizeBankCsvCell(normalizeBankIdentifier(options.creditorIban || ''), true);
+  const creditorId = sanitizeBankCsvCell(normalizeBankIdentifier(options.creditorId || ''), true);
   const templatePattern = options.templateNamePattern ?? '{name}';
-  const directDebitType = sanitizeCsvText(options.directDebitType || '');
-  const mandateType = sanitizeCsvText(options.mandateType || '');
+  const directDebitType = sanitizeBankCsvCell(options.directDebitType || '', true);
+  const mandateType = sanitizeBankCsvCell(options.mandateType || '', true);
 
   const rows = exportableGroups.map(g => [
-    formatTemplateName(templatePattern, g),
+    sanitizeBankCsvCell(formatTemplateName(templatePattern, g), true),
     creditorIban,
-    normalizeBankIdentifier(g.iban),
-    normalizeBankIdentifier(g.bic),
+    sanitizeBankCsvCell(normalizeBankIdentifier(g.iban), true),
+    sanitizeBankCsvCell(normalizeBankIdentifier(g.bic), true),
     '',
-    sanitizeCsvText(g.payerName),
+    sanitizeBankCsvCell(g.payerName, true),
     '',
     '',
     '',
@@ -1421,10 +1457,10 @@ export function generateSepaCsv(
     '',
     '',
     g.totalAmount.toFixed(2).replace('.', ','),
-    cleanPurpose,
+    sanitizeBankCsvCell(cleanPurpose, true),
     directDebitType,
     mandateType,
-    sanitizeCsvText(g.mandate),
+    sanitizeBankCsvCell(g.mandate, true),
     creditorId,
     formatDateToGerman(g.signatureDate),
     '',
@@ -1469,50 +1505,50 @@ export function generateAuditCsv(
   payerGroups.forEach(g => {
     g.members.forEach(m => {
       rows.push([
-        m.id,
-        m.fullName,
-        m.status,
+        escapeCsvFormulaCell(m.id),
+        escapeCsvFormulaCell(m.fullName),
+        escapeCsvFormulaCell(m.status),
         m.age ?? '',
-        m.birthDate,
-        g.payerName,
-        g.iban,
+        escapeCsvFormulaCell(m.birthDate),
+        escapeCsvFormulaCell(g.payerName),
+        escapeCsvFormulaCell(g.iban),
         m.fee.toFixed(2).replace('.', ','),
-        m.reason,
-        m.boardFunction || m.otherFunction || '',
-        m.maskGroup || '',
+        escapeCsvFormulaCell(m.reason),
+        escapeCsvFormulaCell(m.boardFunction || m.otherFunction || ''),
+        escapeCsvFormulaCell(m.maskGroup || ''),
       ]);
     });
   });
 
   unassignedMembers.forEach(m => {
     rows.push([
-      m.id,
-      m.fullName,
-      m.status,
+      escapeCsvFormulaCell(m.id),
+      escapeCsvFormulaCell(m.fullName),
+      escapeCsvFormulaCell(m.status),
       m.age ?? '',
-      m.birthDate,
+      escapeCsvFormulaCell(m.birthDate),
       'NICHT ZUGEORDNET',
       '',
       '0,00',
-      `FEHLER: ${m.issue}`,
-      m.boardFunction || m.otherFunction || '',
-      m.maskGroup || '',
+      escapeCsvFormulaCell(`FEHLER: ${m.issue}`),
+      escapeCsvFormulaCell(m.boardFunction || m.otherFunction || ''),
+      escapeCsvFormulaCell(m.maskGroup || ''),
     ]);
   });
 
   inactiveMembers.forEach(m => {
     rows.push([
-      m.id,
-      m.fullName,
-      m.status,
+      escapeCsvFormulaCell(m.id),
+      escapeCsvFormulaCell(m.fullName),
+      escapeCsvFormulaCell(m.status),
       m.age ?? '',
-      m.birthDate,
+      escapeCsvFormulaCell(m.birthDate),
       m.inactiveType === 'deceased' ? 'VERSTORBEN' : 'AUSGETRETEN / GEKÜNDIGT',
       '',
       '0,00',
-      `INFO: ${m.reasonText}`,
-      m.boardFunction || m.otherFunction || '',
-      m.maskGroup || '',
+      escapeCsvFormulaCell(`INFO: ${m.reasonText}`),
+      escapeCsvFormulaCell(m.boardFunction || m.otherFunction || ''),
+      escapeCsvFormulaCell(m.maskGroup || ''),
     ]);
   });
 

@@ -11,11 +11,62 @@ import {
   clubInvoiceSettingsSchema,
 } from '../types/invoice';
 
-const DONATION_ENTRIES_STORAGE_KEY = 'szi_donation_entries_v1';
-const TRANSFER_EXPORT_SETTINGS_KEY = 'szi_transfer_export_settings_v1';
+export const DONATION_ENTRIES_STORAGE_KEY = 'szi_donation_entries_v1';
+export const TRANSFER_EXPORT_SETTINGS_KEY = 'szi_transfer_export_settings_v1';
+
+const ALL_APP_STORAGE_KEYS = [
+  DONATION_ENTRIES_STORAGE_KEY,
+  TRANSFER_EXPORT_SETTINGS_KEY,
+  'szi_club_invoice_settings_v1',
+  'szi_sepa_export_settings_v1',
+  'szi_custom_rule_sets_v1',
+  'szi_active_rule_set_id_v1',
+  'szi_baseline_rule_set_id_v1',
+];
 
 /**
- * Lädt gespeicherte Pauschalen- und Spenden-Zeilen aus dem LocalStorage.
+ * Prüft, ob noch ältere unverschlüsselte Vorgangsdaten im LocalStorage liegen.
+ */
+export function hasLegacyDonationEntries(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return false;
+  }
+  try {
+    const raw = window.localStorage.getItem(DONATION_ENTRIES_STORAGE_KEY);
+    return Boolean(raw && raw.trim() && raw.trim() !== '[]');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Entfernt eventuell noch vorhandene Klartext-Vorgangsdaten aus dem LocalStorage.
+ */
+export function clearLegacyDonationEntries(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(DONATION_ENTRIES_STORAGE_KEY);
+  } catch (err) {
+    console.error('[donationStorage] Fehler beim Löschen alter Vorgangsdaten:', err);
+  }
+}
+
+/**
+ * Entfernt alle von dieser Anwendung genutzten Schlüssel aus dem LocalStorage.
+ */
+export function clearAllLocalBrowserData(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  for (const key of ALL_APP_STORAGE_KEYS) {
+    try {
+      window.localStorage.removeItem(key);
+    } catch (err) {
+      console.error(`[donationStorage] Fehler beim Löschen von ${key}:`, err);
+    }
+  }
+}
+
+/**
+ * @deprecated Nur noch für die Migration/Bereinigung älterer LocalStorage-Daten vorgesehen.
  */
 export function loadDonationEntries(): DonationEntry[] {
   if (typeof window === 'undefined' || !window.localStorage) {
@@ -41,15 +92,13 @@ export function loadDonationEntries(): DonationEntry[] {
 }
 
 /**
- * Speichert die aktuelle Vorgangsliste im LocalStorage.
+ * Lädt gespeicherte Pauschalen- und Spenden-Zeilen aus dem LocalStorage (Migration von Altdaten)
+ * und entfernt sie anschließend aus dem Browser-Speicher, damit keine Klartextdaten verbleiben.
  */
-export function saveDonationEntries(entries: DonationEntry[]): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
-  try {
-    window.localStorage.setItem(DONATION_ENTRIES_STORAGE_KEY, JSON.stringify(entries));
-  } catch (err) {
-    console.error('[donationStorage] Fehler beim Speichern der Vorgangsliste:', err);
-  }
+export function consumeLegacyDonationEntries(): DonationEntry[] {
+  const loaded = loadDonationEntries();
+  clearLegacyDonationEntries();
+  return loaded;
 }
 
 /**
@@ -150,4 +199,191 @@ export function parseClubSettingsJson(jsonText: string): ClubInvoiceSettings {
     ...DEFAULT_CLUB_INVOICE_SETTINGS,
     ...partialValidated,
   };
+}
+
+const ENCRYPTED_BACKUP_FORMAT = 'szi-encrypted-backup';
+const BACKUP_PBKDF2_ITERATIONS = 310_000;
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function deriveBackupAesKey(
+  password: string,
+  salt: Uint8Array<ArrayBuffer>,
+  usage: KeyUsage[],
+  iterations: number = BACKUP_PBKDF2_ITERATIONS
+): Promise<CryptoKey> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    throw new Error('WebCrypto steht in dieser Umgebung nicht zur Verfügung.');
+  }
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt,
+      iterations,
+      hash: 'SHA-256',
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    usage
+  );
+}
+
+export function isEncryptedWorkspaceBackup(rawText: string): boolean {
+  try {
+    const parsed = JSON.parse(rawText);
+    return Boolean(
+      parsed &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        parsed.format === ENCRYPTED_BACKUP_FORMAT
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Verschlüsselt den JSON-Arbeitsstand passwortbasiert mittels PBKDF2-SHA256 + AES-256-GCM.
+ */
+export async function encryptWorkspaceBackupJson(
+  entries: DonationEntry[],
+  password: string
+): Promise<string> {
+  if (!password || password.length < 8) {
+    throw new Error('Bitte ein Export-Passwort mit mindestens 8 Zeichen wählen.');
+  }
+  const plainJson = serializeDonationWorkspaceJson(entries);
+  const salt = new Uint8Array(new ArrayBuffer(16));
+  const iv = new Uint8Array(new ArrayBuffer(12));
+  crypto.getRandomValues(salt);
+  crypto.getRandomValues(iv);
+  const key = await deriveBackupAesKey(password, salt, ['encrypt']);
+  const encryptedBuffer = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    new TextEncoder().encode(plainJson)
+  );
+  return JSON.stringify(
+    {
+      format: ENCRYPTED_BACKUP_FORMAT,
+      version: 1,
+      kdf: {
+        name: 'PBKDF2',
+        hash: 'SHA-256',
+        iterations: BACKUP_PBKDF2_ITERATIONS,
+        salt: bytesToBase64(salt),
+      },
+      cipher: {
+        name: 'AES-GCM',
+        iv: bytesToBase64(iv),
+      },
+      ciphertext: bytesToBase64(new Uint8Array(encryptedBuffer)),
+    },
+    null,
+    2
+  );
+}
+
+/**
+ * Entschlüsselt einen mit encryptWorkspaceBackupJson erzeugten Arbeitsstand und validiert die Einträge.
+ */
+export async function decryptWorkspaceBackupJson(
+  rawText: string,
+  password: string
+): Promise<DonationEntry[]> {
+  if (!password) {
+    throw new Error('Bitte das Passwort zum Entschlüsseln eingeben.');
+  }
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('Ungültiges verschlüsseltes Sicherungsformat.');
+  }
+  const kdf = parsed?.kdf as Record<string, unknown> | undefined;
+  const cipher = parsed?.cipher as Record<string, unknown> | undefined;
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    parsed.format !== ENCRYPTED_BACKUP_FORMAT ||
+    !kdf ||
+    typeof kdf.salt !== 'string' ||
+    !kdf.salt ||
+    !cipher ||
+    typeof cipher.iv !== 'string' ||
+    !cipher.iv ||
+    typeof parsed.ciphertext !== 'string' ||
+    !parsed.ciphertext
+  ) {
+    throw new Error('Ungültiges verschlüsseltes Sicherungsformat.');
+  }
+
+  const iterations =
+    kdf.iterations === undefined ? BACKUP_PBKDF2_ITERATIONS : Number(kdf.iterations);
+  if (
+    !Number.isInteger(iterations) ||
+    iterations < 100_000 ||
+    iterations > 5_000_000
+  ) {
+    throw new Error('Ungültige KDF-Parameter in der Sicherungsdatei.');
+  }
+
+  let saltBytes: Uint8Array;
+  let ivBytes: Uint8Array;
+  let cipherBytes: Uint8Array;
+  try {
+    saltBytes = base64ToBytes(kdf.salt);
+    ivBytes = base64ToBytes(cipher.iv);
+    cipherBytes = base64ToBytes(parsed.ciphertext);
+  } catch {
+    throw new Error('Ungültiges verschlüsseltes Sicherungsformat.');
+  }
+  if (saltBytes.length === 0 || ivBytes.length === 0 || cipherBytes.length === 0) {
+    throw new Error('Ungültiges verschlüsseltes Sicherungsformat.');
+  }
+
+  const salt = new Uint8Array(new ArrayBuffer(saltBytes.length));
+  salt.set(saltBytes);
+  const iv = new Uint8Array(new ArrayBuffer(ivBytes.length));
+  iv.set(ivBytes);
+  const ciphertext = new Uint8Array(new ArrayBuffer(cipherBytes.length));
+  ciphertext.set(cipherBytes);
+
+  const key = await deriveBackupAesKey(password, salt, ['decrypt'], iterations);
+  let plainBuffer: ArrayBuffer;
+  try {
+    plainBuffer = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv },
+      key,
+      ciphertext
+    );
+  } catch {
+    throw new Error('Falsches Passwort oder beschädigte Sicherungsdatei.');
+  }
+  const plainText = new TextDecoder().decode(plainBuffer);
+  return parseDonationWorkspaceJson(plainText);
 }

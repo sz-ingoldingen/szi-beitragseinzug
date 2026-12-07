@@ -23,6 +23,7 @@ import {
   formatClaimBasis,
   isLocalOriginUrl,
 } from '../utils/donationParser';
+import { downloadBlobFile } from '../utils/download';
 
 interface DonationSendModalProps {
   isOpen: boolean;
@@ -158,16 +159,8 @@ export function DonationSendModal({
         iban: '',
         signedDate: '',
       });
-      const blob = new Blob([new Uint8Array(bytes)], { type: 'application/pdf' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
       const safeName = entry.name.replace(/[^a-zA-Z0-9äöüÄÖÜß_-]+/g, '_');
-      a.href = url;
-      a.download = `Erklaerung_Blanko_${safeName}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 0);
+      downloadBlobFile(new Uint8Array(bytes), 'application/pdf', `Erklaerung_Blanko_${safeName}.pdf`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'PDF konnte nicht erstellt werden.';
       setPdfError(`Fehler bei der Blanko-PDF-Erstellung: ${msg}`);
@@ -202,7 +195,7 @@ export function DonationSendModal({
         <div className="p-5 overflow-y-auto space-y-4 flex-1">
           <div className="bg-[#FAF8FC] border border-[#DFD0F2] rounded-xl p-3.5 text-xs text-stone-700 space-y-1.5">
             <p>
-              <strong>So funktioniert der DB-freie Direkt-Link:</strong> Jeder Link enthält die Anspruchsdaten URL-kodiert (ohne Server-Speicherung und ohne Bankverbindung/IBAN). Der Empfänger wählt <em>Auszahlung</em> oder <em>Verzicht</em> und schickt seine Antwort per <code>mailto:</code> oder unterschriebenem PDF-Download an{' '}
+              <strong>So funktioniert der DB-freie Direkt-Link:</strong> Jeder Link enthält ausschließlich die Anspruchsdaten URL-kodiert (ohne Server-Speicherung und ohne Bankverbindung/IBAN, E-Mail oder Wohnanschrift). Der Empfänger wählt <em>Auszahlung</em> oder <em>Verzicht</em> und schickt seine Antwort per <code>mailto:</code> oder unterschriebenem PDF-Download an{' '}
               <strong>{clubSettings.waiverRecipientEmail || clubSettings.email || '(E-Mail in Stammdaten hinterlegen)'}</strong> zurück.
             </p>
             {hiddenCompletedCount > 0 && (

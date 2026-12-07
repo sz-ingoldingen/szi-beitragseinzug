@@ -2,6 +2,34 @@ import { z } from 'zod';
 
 export type TaxExemptionType = 'freistellung' | 'feststellung_60a';
 
+const ALLOWED_HTTPS_LOGO_HOST_RE = /^sz-ingoldingen\.github\.io$/i;
+
+/**
+ * Validiert, dass eine Logo-URL keine externen Tracking-Hosts oder unsichere Protokolle (z. B. javascript:) nutzt.
+ * Erlaubt sind leere Strings, relative App-Pfade, sichere Raster-Data-URLs oder die GitHub-Pages-Origin (kompatibel zu img-src 'self' data:).
+ */
+export function isSafeLogoUrl(url: string): boolean {
+  const clean = (url || '').trim();
+  if (!clean) return true;
+  if (/[\r\n\t\s"'<>]/.test(clean)) return false;
+  if (/^(\/(?!\/)|\.\/)/.test(clean)) return true;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(clean)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(clean);
+    return parsed.protocol === 'https:' && ALLOWED_HTTPS_LOGO_HOST_RE.test(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function isValidOptionalEmail(value: string): boolean {
+  const clean = (value || '').trim();
+  if (!clean) return true;
+  return /^[^\s@<>"',;\r\n]+@[^\s@<>"',;\r\n]+\.[^\s@<>"',;\r\n]+$/.test(clean);
+}
+
 export interface ClubInvoiceSettings {
   clubName: string;
   department: string;
@@ -42,7 +70,7 @@ export const clubInvoiceSettingsSchema = z.object({
   department: z.string(),
   addressLine1: z.string(),
   addressLine2: z.string(),
-  email: z.string(),
+  email: z.string().refine(isValidOptionalEmail, 'Ungültige E-Mail-Adresse'),
   website: z.string(),
   phone: z.string(),
   bankName: z.string(),
@@ -59,7 +87,7 @@ export const clubInvoiceSettingsSchema = z.object({
   subjectTemplate: z.string(),
   introText: z.string(),
   outroText: z.string(),
-  logoUrl: z.string(),
+  logoUrl: z.string().refine(isSafeLogoUrl, 'Unsichere oder externe Logo-URL nicht erlaubt'),
   taxOfficeName: z.string(),
   taxOfficeNumber: z.string(),
   taxExemptionType: z.enum(['freistellung', 'feststellung_60a']),
@@ -68,7 +96,7 @@ export const clubInvoiceSettingsSchema = z.object({
   charitablePurpose: z.string(),
   nonDeductibleMembershipFees: z.boolean(),
   receiptPlace: z.string(),
-  waiverRecipientEmail: z.string(),
+  waiverRecipientEmail: z.string().refine(isValidOptionalEmail, 'Ungültige Rückmelde-E-Mail-Adresse'),
 });
 
 export interface InvoiceItem {
@@ -119,7 +147,7 @@ export const DEFAULT_CLUB_INVOICE_SETTINGS: ClubInvoiceSettings = {
   subjectTemplate: 'Mitgliedsbeitrag {year}',
   introText: 'Sehr geehrte Damen und Herren,\n\nhiermit stellen wir Ihnen den satzungsgemäßen Mitgliedsbeitrag für das Beitragsjahr {year} in Rechnung:',
   outroText: 'Bitte überweisen Sie den fälligen Gesamtbetrag bis zum {dueDate} auf das unten angegebene Vereinskonto unter Angabe des Verwendungszwecks.',
-  logoUrl: '/szi_wappen.svg',
+  logoUrl: './szi_wappen.svg',
   taxOfficeName: 'Finanzamt Biberach',
   taxOfficeNumber: '54001/12345',
   taxExemptionType: 'freistellung',

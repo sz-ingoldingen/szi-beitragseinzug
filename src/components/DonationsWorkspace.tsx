@@ -18,6 +18,10 @@ import {
   Users,
   Link2,
   X,
+  Eye,
+  EyeOff,
+  FileDown,
+  Lock,
 } from 'lucide-react';
 import {
   CLAIM_BASIS_PRESETS,
@@ -31,34 +35,44 @@ import {
 } from '../types/donations';
 import { ClubInvoiceSettings } from '../types/invoice';
 import {
+  assignSequentialReceiptNumbers,
   computeAllowanceLimitWarnings,
   createDonationEntryId,
   enrichDonationEntriesFromMembers,
+  getClubPlaceholderWarnings,
   getClubSettingsReceiptErrors,
   getEntryReceiptErrors,
   getReceiptValidationErrors,
   getTaxExemptionValidityWarning,
+  isPlaceholderTaxNumber,
   isRealSepaIban,
   isReceiptEligible,
   pruneGeneratedReceiptIds,
 } from '../utils/donationParser';
 import { createDemoDonationEntries } from '../utils/donationSampleData';
 import {
-  loadDonationEntries,
+  clearLegacyDonationEntries,
+  consumeLegacyDonationEntries,
+  decryptWorkspaceBackupJson,
+  encryptWorkspaceBackupJson,
+  hasLegacyDonationEntries,
+  isEncryptedWorkspaceBackup,
   loadTransferExportSettings,
   parseDonationWorkspaceJson,
-  saveDonationEntries,
   saveTransferExportSettings,
   serializeDonationWorkspaceJson,
 } from '../utils/donationStorage';
 import { formatDateGerman } from '../utils/invoiceStorage';
-import { Member } from '../utils/sepaCalculator';
+import { downloadBlobFile } from '../utils/download';
+import { Member, maskIBAN } from '../utils/sepaCalculator';
 import { ClubTaxSettingsPanel } from './ClubTaxSettingsPanel';
 import { DonationPasteModal } from './DonationPasteModal';
 import { DonationSendModal } from './DonationSendModal';
 import { PayoutExportModal } from './PayoutExportModal';
 
 interface DonationsWorkspaceProps {
+  entries?: DonationEntry[];
+  onEntriesChange?: React.Dispatch<React.SetStateAction<DonationEntry[]>>;
   clubSettings: ClubInvoiceSettings;
   onSaveClubSettings: (updated: ClubInvoiceSettings) => void;
   rawMembers: Member[];
@@ -68,12 +82,22 @@ interface DonationsWorkspaceProps {
 type StatusFilter = 'all' | 'open' | DonationWorkflowStatus | 'receipt_ready';
 
 export function DonationsWorkspace({
+  entries: controlledEntries,
+  onEntriesChange,
   clubSettings,
   onSaveClubSettings,
   rawMembers,
   onDownloadCsv,
 }: DonationsWorkspaceProps): React.JSX.Element {
-  const [entries, setEntries] = useState<DonationEntry[]>(() => loadDonationEntries());
+  const [internalEntries, setInternalEntries] = useState<DonationEntry[]>([]);
+  const entries = controlledEntries ?? internalEntries;
+  const setEntries: React.Dispatch<React.SetStateAction<DonationEntry[]>> =
+    onEntriesChange ?? setInternalEntries;
+  const [hasLegacyStorage, setHasLegacyStorage] = useState<boolean>(() =>
+    hasLegacyDonationEntries()
+  );
+  const [privacyMode, setPrivacyMode] = useState<boolean>(true);
+  const [revealedIbanIds, setRevealedIbanIds] = useState<Set<string>>(new Set());
   const [transferSettings, setTransferSettings] = useState<DonationTransferExportSettings>(() =>
     loadTransferExportSettings()
   );
@@ -89,12 +113,17 @@ export function DonationsWorkspace({
   const [toastMsg, setToastMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isGeneratingBatchPdf, setIsGeneratingBatchPdf] = useState<boolean>(false);
   const [lastGeneratedReceiptIds, setLastGeneratedReceiptIds] = useState<string[]>([]);
+  const [lastGeneratedMode, setLastGeneratedMode] = useState<'single' | 'batch'>('batch');
+  const [backupModalMode, setBackupModalMode] = useState<'export' | 'import' | null>(null);
+  const [backupPassword, setBackupPassword] = useState<string>('');
+  const [backupModalError, setBackupModalError] = useState<string>('');
+  const [pendingEncryptedImport, setPendingEncryptedImport] = useState<string>('');
+  const [isProcessingBackup, setIsProcessingBackup] = useState<boolean>(false);
 
   const workspaceFileInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    saveDonationEntries(entries);
     setLastGeneratedReceiptIds(prev => pruneGeneratedReceiptIds(prev, entries));
   }, [entries]);
 
@@ -121,6 +150,11 @@ export function DonationsWorkspace({
 
   const taxValidityWarning = useMemo(
     () => getTaxExemptionValidityWarning(clubSettings),
+    [clubSettings]
+  );
+
+  const clubPlaceholderWarnings = useMemo(
+    () => getClubPlaceholderWarnings(clubSettings),
     [clubSettings]
   );
 
@@ -239,10 +273,6 @@ export function DonationsWorkspace({
             next.billingYear = String(new Date().getFullYear());
           }
         }
-        // Beim Wechsel auf "Verzicht" Verzichtsdatum vorbelegen, falls noch leer
-        if (patch.status === 'verzicht' && !next.waiverDate) {
-          next.waiverDate = formatDateGerman(new Date());
-        }
         return next;
       })
     );
@@ -259,6 +289,50 @@ export function DonationsWorkspace({
       else next.add(id);
       return next;
     });
+  };
+
+  const ensureIbanRevealed = (id: string) => {
+    setRevealedIbanIds(prev => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  };
+
+  const handleToggleRevealIban = (id: string) => {
+    setRevealedIbanIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleMigrateLegacyStorage = () => {
+    if (
+      entries.length > 0 &&
+      !window.confirm('Aktuelle Liste im Arbeitsspeicher durch die älteren Browser-Daten ersetzen?')
+    ) {
+      return;
+    }
+    const migrated = consumeLegacyDonationEntries();
+    setHasLegacyStorage(false);
+    if (migrated.length > 0) {
+      setEntries(migrated);
+      showToast(
+        'success',
+        `${migrated.length} Vorgänge in den Arbeitsspeicher übernommen und Browser-Speicher bereinigt.`
+      );
+    } else {
+      showToast('success', 'Browser-Speicher bereinigt.');
+    }
+  };
+
+  const handleDiscardLegacyStorage = () => {
+    clearLegacyDonationEntries();
+    setHasLegacyStorage(false);
+    showToast('success', 'Ältere Klartext-Vorgangsdaten aus dem Browser-Speicher gelöscht.');
   };
 
   const handleSelectAllFiltered = (checked: boolean) => {
@@ -279,29 +353,77 @@ export function DonationsWorkspace({
   };
 
   const handleEnrichFromMembers = () => {
-    const { entries: enriched, matchedCount } = enrichDonationEntriesFromMembers(
-      entries,
-      rawMembers
-    );
+    const {
+      entries: enriched,
+      matchedCount,
+      ambiguousNames,
+      inactiveSkippedNames,
+    } = enrichDonationEntriesFromMembers(entries, rawMembers);
     setEntries(enriched);
+
+    const warnings: string[] = [];
+    if (ambiguousNames.length > 0) {
+      warnings.push(
+        `Mehrdeutige Namen übersprungen (bitte manuell prüfen): ${ambiguousNames.join(', ')}`
+      );
+    }
+    if (inactiveSkippedNames.length > 0) {
+      warnings.push(
+        `Ausgetretene/verstorbene Mitglieder ignoriert: ${inactiveSkippedNames.join(', ')}`
+      );
+    }
+
     if (matchedCount > 0) {
-      showToast('success', `Bei ${matchedCount} Personen fehlende Adress-/IBAN-Daten aus der Mitgliederliste ergänzt.`);
+      const suffix = warnings.length > 0 ? ` Hinweis: ${warnings.join(' | ')}` : '';
+      showToast(
+        'success',
+        `Bei ${matchedCount} Personen fehlende Adress-/IBAN-Daten aus der Mitgliederliste ergänzt.${suffix}`
+      );
+    } else if (warnings.length > 0) {
+      showToast('error', warnings.join(' | '));
     } else {
       showToast('error', 'Keine neuen Ergänzungen über die geladene Mitgliederliste gefunden.');
     }
   };
 
+  const triggerJsonDownload = (content: string, filename: string) => {
+    downloadBlobFile(content, 'application/json;charset=utf-8;', filename);
+  };
+
   const handleExportWorkspaceJson = () => {
+    setBackupPassword('');
+    setBackupModalError('');
+    setBackupModalMode('export');
+  };
+
+  const handleConfirmEncryptedExport = async () => {
+    try {
+      setBackupModalError('');
+      setIsProcessingBackup(true);
+      const encrypted = await encryptWorkspaceBackupJson(entries, backupPassword);
+      triggerJsonDownload(
+        encrypted,
+        `SZI_Pauschalen_Spenden_Stand_${formatDateGerman(new Date())}.enc.json`
+      );
+      setBackupModalMode(null);
+      setBackupPassword('');
+      showToast('success', 'Verschlüsselte Sicherungsdatei (AES-256-GCM) heruntergeladen.');
+    } catch (err) {
+      setBackupModalError(err instanceof Error ? err.message : 'Verschlüsselung fehlgeschlagen.');
+    } finally {
+      setIsProcessingBackup(false);
+    }
+  };
+
+  const handleConfirmPlainExport = () => {
     const json = serializeDonationWorkspaceJson(entries);
-    const blob = new Blob([json], { type: 'application/json;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `SZI_Pauschalen_Spenden_Stand_${formatDateGerman(new Date())}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 0);
+    triggerJsonDownload(json, `SZI_Pauschalen_Spenden_Stand_${formatDateGerman(new Date())}.json`);
+    setBackupModalMode(null);
+    setBackupPassword('');
+    showToast(
+      'success',
+      'Unverschlüsselten Arbeitsstand exportiert – bitte nur sicher lokal ablegen.'
+    );
   };
 
   const handleImportWorkspaceJson = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -311,7 +433,20 @@ export function DonationsWorkspace({
     reader.onload = ev => {
       try {
         const text = String(ev.target?.result || '');
+        if (isEncryptedWorkspaceBackup(text)) {
+          setPendingEncryptedImport(text);
+          setBackupPassword('');
+          setBackupModalError('');
+          setBackupModalMode('import');
+          return;
+        }
         const loaded = parseDonationWorkspaceJson(text);
+        if (
+          entries.length > 0 &&
+          !window.confirm('Aktuelle Vorgangsliste im Arbeitsspeicher durch den geladenen Arbeitsstand ersetzen?')
+        ) {
+          return;
+        }
         setEntries(loaded);
         setLastGeneratedReceiptIds([]);
         showToast('success', `${loaded.length} Einträge aus Arbeitsstand geladen.`);
@@ -323,6 +458,30 @@ export function DonationsWorkspace({
     e.target.value = '';
   };
 
+  const handleConfirmEncryptedImport = async () => {
+    try {
+      setBackupModalError('');
+      setIsProcessingBackup(true);
+      const loaded = await decryptWorkspaceBackupJson(pendingEncryptedImport, backupPassword);
+      if (
+        entries.length > 0 &&
+        !window.confirm('Aktuelle Vorgangsliste im Arbeitsspeicher durch den entschlüsselten Arbeitsstand ersetzen?')
+      ) {
+        return;
+      }
+      setEntries(loaded);
+      setLastGeneratedReceiptIds([]);
+      setPendingEncryptedImport('');
+      setBackupPassword('');
+      setBackupModalMode(null);
+      showToast('success', `${loaded.length} Einträge aus verschlüsselter Sicherung geladen.`);
+    } catch (err) {
+      setBackupModalError(err instanceof Error ? err.message : 'Entschlüsselung fehlgeschlagen.');
+    } finally {
+      setIsProcessingBackup(false);
+    }
+  };
+
   const handleMarkAsSent = (entryIds: string[]) => {
     const idSet = new Set(entryIds);
     setEntries(prev =>
@@ -331,8 +490,11 @@ export function DonationsWorkspace({
     showToast('success', `${entryIds.length} Einträge als „Erklärung versendet“ markiert.`);
   };
 
-  const handleGenerateBatchReceiptsPdf = async () => {
-    if (selectedReceiptEntries.length === 0) {
+  const generateReceiptPdfsForEntries = async (
+    targetEntries: DonationEntry[],
+    mode: 'single' | 'batch'
+  ) => {
+    if (targetEntries.length === 0) {
       showToast('error', 'Bitte mindestens eine Zeile mit Status „Verzicht“ oder „Geldspende“ auswählen.');
       return;
     }
@@ -346,17 +508,35 @@ export function DonationsWorkspace({
       return;
     }
 
+    if (isPlaceholderTaxNumber(clubSettings.taxOfficeNumber)) {
+      const onlyDemoEntries = targetEntries.every(e => e.id.startsWith('demo-'));
+      if (!onlyDemoEntries) {
+        setShowSettingsPanel(true);
+        showToast(
+          'error',
+          'In den Stammdaten ist noch die Muster-Steuernummer (54001/12345) hinterlegt. Bitte vor dem Ausstellen echter Spendenbescheinigungen korrigieren.'
+        );
+        return;
+      }
+      if (
+        !window.confirm(
+          'Hinweis: In den Stammdaten ist noch die Muster-Steuernummer (54001/12345) hinterlegt. Spendenbescheinigung trotzdem nur zu Testzwecken (Demodaten) erstellen?'
+        )
+      ) {
+        setShowSettingsPanel(true);
+        return;
+      }
+    }
+
     if (
       taxValidityWarning &&
-      !window.confirm(`${taxValidityWarning}\n\nTrotzdem Sammel-PDF erstellen?`)
+      !window.confirm(`${taxValidityWarning}\n\nTrotzdem Zuwendungsbestätigung(en) erstellen?`)
     ) {
       setShowSettingsPanel(true);
       return;
     }
 
-    const invalid = selectedReceiptEntries.filter(
-      e => getEntryReceiptErrors(e).length > 0
-    );
+    const invalid = targetEntries.filter(e => getEntryReceiptErrors(e).length > 0);
     if (invalid.length > 0) {
       const firstErrors = getEntryReceiptErrors(invalid[0]).join(', ');
       setExpandedIds(prev => {
@@ -371,6 +551,42 @@ export function DonationsWorkspace({
       return;
     }
 
+    const limitHits = targetEntries.filter(e => Boolean(allowanceWarnings[e.id]));
+    if (limitHits.length > 0) {
+      const summary = limitHits
+        .slice(0, 3)
+        .map(e => `• ${e.name}: ${allowanceWarnings[e.id]}`)
+        .join('\n');
+      if (
+        !window.confirm(
+          `Achtung (§ 3 Nr. 26 / 26a EStG): Bei mindestens einer Person ist der steuerliche Jahresfreibetrag überschritten:\n${summary}\n\nTrotzdem Spendenbescheinigung(en) erstellen?`
+        )
+      ) {
+        return;
+      }
+    }
+
+    const alreadyIssued = targetEntries.filter(e => e.status === 'erledigt');
+    if (alreadyIssued.length > 0) {
+      const names = alreadyIssued.map(e => e.name || 'Unbenannt').join(', ');
+      if (
+        !window.confirm(
+          `Für ${alreadyIssued.length} Zuwendung(en) wurde bereits eine Bescheinigung ausgestellt (Status „Erledigt“: ${names}). Eine erneute Ausgabe wird als „ZWEITSCHRIFT / DUPLIKAT“ gekennzeichnet. Fortfahren?`
+        )
+      ) {
+        return;
+      }
+    }
+
+    const { entries: numberedEntries, assignedById } = assignSequentialReceiptNumbers(
+      targetEntries.map(e => e.id),
+      entries
+    );
+    const entriesWithNumbers = targetEntries.map(e => ({
+      ...e,
+      receiptNumber: assignedById[e.id] || e.receiptNumber || '',
+    }));
+
     try {
       setIsGeneratingBatchPdf(true);
       const baseUrl = import.meta.env.BASE_URL || '/';
@@ -380,32 +596,41 @@ export function DonationsWorkspace({
         throw new Error(`Vorlage konnte nicht geladen werden (${response.status}).`);
       }
       const templateBytes = await response.arrayBuffer();
-      const { generateBatchDonationReceiptsPdf } = await import('../utils/donationPdf');
-      const pdfBytes = await generateBatchDonationReceiptsPdf(
-        selectedReceiptEntries,
-        clubSettings,
-        templateBytes
+      const { generateBatchDonationReceiptsPdf, generateSingleDonationReceiptPdf } = await import(
+        '../utils/donationPdf'
       );
 
-      const blob = new Blob([new Uint8Array(pdfBytes)], { type: 'application/pdf' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `SZI_Spendenbescheinigungen_Sammel_${new Date().getFullYear()}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 0);
+      const pdfBytes =
+        mode === 'single'
+          ? await generateSingleDonationReceiptPdf(entriesWithNumbers[0], clubSettings, templateBytes)
+          : await generateBatchDonationReceiptsPdf(entriesWithNumbers, clubSettings, templateBytes);
 
+      setEntries(prev =>
+        prev.map(e =>
+          assignedById[e.id] && !e.receiptNumber ? { ...e, receiptNumber: assignedById[e.id] } : e
+        )
+      );
+
+      const fileName =
+        mode === 'single'
+          ? `SZI_Spendenbescheinigung_${(entriesWithNumbers[0].name || 'Spender').replace(/[^a-zA-Z0-9äöüÄÖÜß_-]+/g, '_')}${
+              entriesWithNumbers[0].receiptNumber ? `_${entriesWithNumbers[0].receiptNumber}` : ''
+            }.pdf`
+          : `SZI_Spendenbescheinigungen_Sammel_${new Date().getFullYear()}.pdf`;
+      downloadBlobFile(new Uint8Array(pdfBytes), 'application/pdf', fileName);
+
+      setLastGeneratedMode(mode);
       setLastGeneratedReceiptIds(
         pruneGeneratedReceiptIds(
-          selectedReceiptEntries.map(e => e.id),
-          entries
+          entriesWithNumbers.map(e => e.id),
+          numberedEntries
         )
       );
       showToast(
         'success',
-        `Sammel-PDF mit ${selectedReceiptEntries.length} Spendenbescheinigung(en) erstellt – jetzt ausdrucken & handschriftlich unterschreiben!`
+        mode === 'single'
+          ? `Einzel-PDF für ${entriesWithNumbers[0].name} (${entriesWithNumbers[0].receiptNumber}) erstellt!`
+          : `Sammel-PDF mit ${entriesWithNumbers.length} Spendenbescheinigung(en) erstellt – jetzt ausdrucken & handschriftlich unterschreiben!`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unbekannter Fehler bei PDF-Erstellung.';
@@ -415,13 +640,21 @@ export function DonationsWorkspace({
     }
   };
 
+  const handleGenerateBatchReceiptsPdf = async () => {
+    await generateReceiptPdfsForEntries(selectedReceiptEntries, 'batch');
+  };
+
   const handleMarkGeneratedAsDone = () => {
     const idSet = new Set(lastGeneratedReceiptIds);
     setEntries(prev =>
-      prev.map(e => (idSet.has(e.id) && isReceiptEligible(e) ? { ...e, status: 'erledigt' } : e))
+      prev.map(e =>
+        idSet.has(e.id) && isReceiptEligible(e)
+          ? { ...e, status: 'erledigt', selected: false }
+          : e
+      )
     );
     setLastGeneratedReceiptIds([]);
-    showToast('success', 'Erstellte Spendenbescheinigungen als „Bescheinigt / Erledigt“ markiert.');
+    showToast('success', 'Erstellte Spendenbescheinigungen als „Bescheinigt / Erledigt“ markiert und abgewählt.');
   };
 
   const handleDirectTablePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
@@ -459,11 +692,11 @@ export function DonationsWorkspace({
           <h2 className="text-base font-bold text-[#261420] flex items-center gap-2">
             <span>Ehrenamts- & Übungsleiterpauschalen sowie Spendenbescheinigungen</span>
             <span className="text-[11px] bg-[#F7F3FB] text-[#572986] border border-[#DFD0F2] px-2 py-0.5 rounded-full font-semibold">
-              Ohne DB • BMF Anlage 3
+              Nur im RAM • BMF Anlage 3
             </span>
           </h2>
           <p className="text-xs text-stone-500 mt-0.5">
-            Tabelle erfassen oder aus Excel einfügen → Erklärung per Direkt-Link verschicken → Rückmeldung setzen → Sammel-PDF oder Auszahlungs-CSV exportieren.
+            Tabelle erfassen oder einfügen (nur im Arbeitsspeicher) → Erklärung per Direkt-Link verschicken → Sammel-/Einzel-PDF oder Auszahlungs-CSV exportieren → vor dem Schließen ggf. per „Stand sichern“ speichern.
           </p>
         </div>
 
@@ -556,6 +789,34 @@ export function DonationsWorkspace({
         </div>
       </div>
 
+      {/* Hinweis zu älteren Klartextdaten im localStorage */}
+      {hasLegacyStorage && (
+        <div className="rounded-xl p-3.5 text-xs border bg-amber-50 border-amber-300 text-amber-950 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <span>
+              <strong>Datenschutz-Update:</strong> Im lokalen Browser-Speicher (<code>localStorage</code>) liegen noch ältere Klartext-Vorgänge. Vorgangslisten werden jetzt nur noch flüchtig im Arbeitsspeicher (RAM) gehalten.
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleMigrateLegacyStorage}
+              className="px-3 py-1.5 rounded-lg bg-[#9565C8] hover:bg-[#824EBB] text-white font-bold cursor-pointer"
+            >
+              In RAM übernehmen &amp; Speicher bereinigen
+            </button>
+            <button
+              type="button"
+              onClick={handleDiscardLegacyStorage}
+              className="px-3 py-1.5 rounded-lg border border-amber-400 bg-white hover:bg-amber-100 text-amber-950 font-semibold cursor-pointer"
+            >
+              Altdaten löschen
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Meldungsbanner */}
       {toastMsg && (
         <div
@@ -582,7 +843,9 @@ export function DonationsWorkspace({
           <div className="flex items-center gap-2">
             <FileCheck2 className="w-4 h-4 text-[#7042A6] shrink-0" />
             <span>
-              {lastGeneratedReceiptIds.length} Spendenbescheinigung(en) als Sammel-PDF erzeugt. Nach dem Ausdrucken & Unterschreiben direkt als erledigt markieren?
+              {lastGeneratedReceiptIds.length} Spendenbescheinigung(en) als{' '}
+              {lastGeneratedMode === 'single' ? 'Einzel-PDF' : 'Sammel-PDF'} erzeugt. Nach dem
+              Ausdrucken &amp; Unterschreiben direkt als erledigt markieren?
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -605,26 +868,33 @@ export function DonationsWorkspace({
         </div>
       )}
 
-      {/* Warnbanner bei fehlenden oder abgelaufenen Stammdaten wenn Panel eingeklappt ist */}
-      {!showSettingsPanel && (clubReceiptErrors.length > 0 || taxValidityWarning) && (
-        <div className="rounded-xl p-3.5 text-xs border bg-amber-50 border-amber-300 text-amber-900 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-start gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-            <span>
-              {clubReceiptErrors.length > 0
-                ? `Stammdaten unvollständig (${clubReceiptErrors.join(', ')}).`
-                : taxValidityWarning}
-            </span>
+      {/* Warnbanner bei fehlenden, abgelaufenen oder Muster-Stammdaten wenn Panel eingeklappt ist */}
+      {!showSettingsPanel &&
+        (clubReceiptErrors.length > 0 || taxValidityWarning || clubPlaceholderWarnings.length > 0) && (
+          <div className="rounded-xl p-3.5 text-xs border bg-amber-50 border-amber-300 text-amber-900 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                {clubReceiptErrors.length > 0 && (
+                  <p>Stammdaten unvollständig ({clubReceiptErrors.join(', ')}).</p>
+                )}
+                {taxValidityWarning && <p>{taxValidityWarning}</p>}
+                {clubPlaceholderWarnings.length > 0 && (
+                  <p>
+                    <strong>Muster-Stammdaten aktiv:</strong> {clubPlaceholderWarnings.join(', ')}.
+                  </p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowSettingsPanel(true)}
+              className="px-3 py-1.5 rounded-lg bg-amber-200/80 hover:bg-amber-200 text-amber-950 font-bold cursor-pointer shrink-0"
+            >
+              Stammdaten prüfen
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowSettingsPanel(true)}
-            className="px-3 py-1.5 rounded-lg bg-amber-200/80 hover:bg-amber-200 text-amber-950 font-bold cursor-pointer shrink-0"
-          >
-            Stammdaten prüfen
-          </button>
-        </div>
-      )}
+        )}
 
       {/* Einklappbare Vereins- & Finanzamtsdaten */}
       {showSettingsPanel && (
@@ -763,6 +1033,35 @@ export function DonationsWorkspace({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setPrivacyMode(prev => !prev);
+                  setRevealedIbanIds(new Set());
+                }}
+                className={`px-2.5 py-1 rounded-lg font-medium border cursor-pointer transition flex items-center gap-1.5 ${
+                  privacyMode
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                    : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-50'
+                }`}
+                title={
+                  privacyMode
+                    ? 'Datenschutz aktiv (IBANs maskiert). Klicken für Klartextansicht.'
+                    : 'Datenschutz aus (IBANs sichtbar).'
+                }
+              >
+                {privacyMode ? (
+                  <>
+                    <EyeOff className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>Datenschutz aktiv</span>
+                  </>
+                ) : (
+                  <>
+                    <Eye className="w-3.5 h-3.5 text-stone-600" />
+                    <span>Datenschutz aus</span>
+                  </>
+                )}
+              </button>
               {(
                 [
                   ['all', 'Alle'],
@@ -919,6 +1218,14 @@ export function DonationsWorkspace({
                                   title={extraReceiptErrors.join(', ')}
                                 >
                                   {extraReceiptErrors[0]}
+                                </span>
+                              )}
+                              {entry.receiptNumber && (
+                                <span
+                                  className="text-[10px] font-mono bg-purple-50 text-purple-800 border border-purple-200 px-1.5 py-0.5 rounded"
+                                  title="Vergebene Belegnummer der Zuwendungsbestätigung"
+                                >
+                                  {entry.receiptNumber}
                                 </span>
                               )}
                             </div>
@@ -1107,6 +1414,17 @@ export function DonationsWorkspace({
                           {/* Aktionen */}
                           <td className="py-2 px-3">
                             <div className="flex items-center justify-end gap-1">
+                              {isReceiptEligible(entry) && (
+                                <button
+                                  type="button"
+                                  disabled={isGeneratingBatchPdf}
+                                  onClick={() => generateReceiptPdfsForEntries([entry], 'single')}
+                                  className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 cursor-pointer disabled:opacity-40"
+                                  title="Einzel-PDF Spendenbescheinigung für diese Person herunterladen"
+                                >
+                                  <FileDown className="w-4 h-4" />
+                                </button>
+                              )}
                               {entry.type !== 'geldspende' && (
                                 <button
                                   type="button"
@@ -1192,18 +1510,52 @@ export function DonationsWorkspace({
                                   />
                                 </div>
                                 <div>
-                                  <label className="block text-[10px] font-semibold text-stone-500 mb-0.5">
-                                    IBAN (für Auszahlung)
-                                  </label>
-                                  <input
-                                    type="text"
-                                    value={entry.iban}
-                                    onChange={e =>
-                                      handleUpdateRow(entry.id, { iban: e.target.value })
-                                    }
-                                    placeholder="DE..."
-                                    className="w-full p-1.5 border border-stone-300 rounded-lg bg-white font-mono text-xs"
-                                  />
+                                  <div className="flex items-center justify-between mb-0.5">
+                                    <label className="block text-[10px] font-semibold text-stone-500">
+                                      IBAN (für Auszahlung)
+                                    </label>
+                                    {privacyMode && entry.iban.trim() && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleToggleRevealIban(entry.id)}
+                                        className="text-[10px] text-[#7042A6] hover:underline flex items-center gap-0.5 cursor-pointer"
+                                      >
+                                        {revealedIbanIds.has(entry.id) ? (
+                                          <>
+                                            <EyeOff className="w-3 h-3" />
+                                            <span>Maskieren</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Eye className="w-3 h-3" />
+                                            <span>Aufdecken</span>
+                                          </>
+                                        )}
+                                      </button>
+                                    )}
+                                  </div>
+                                  {privacyMode && entry.iban.trim() && !revealedIbanIds.has(entry.id) ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleRevealIban(entry.id)}
+                                      className="w-full p-1.5 border border-stone-300 rounded-lg bg-stone-50 font-mono text-xs text-left text-stone-700 hover:bg-white cursor-pointer"
+                                      title="Klicken zum Aufdecken und Bearbeiten"
+                                    >
+                                      {maskIBAN(entry.iban)}
+                                    </button>
+                                  ) : (
+                                    <input
+                                      type="text"
+                                      value={entry.iban}
+                                      onFocus={() => ensureIbanRevealed(entry.id)}
+                                      onChange={e => {
+                                        ensureIbanRevealed(entry.id);
+                                        handleUpdateRow(entry.id, { iban: e.target.value });
+                                      }}
+                                      placeholder="DE..."
+                                      className="w-full p-1.5 border border-stone-300 rounded-lg bg-white font-mono text-xs"
+                                    />
+                                  )}
                                 </div>
                                 <div>
                                   <label className="block text-[10px] font-semibold text-stone-500 mb-0.5">
@@ -1384,6 +1736,101 @@ export function DonationsWorkspace({
         }}
         onDownloadCsv={onDownloadCsv}
       />
+
+      {/* Modal für verschlüsselten Team-/Backup-Export und Import */}
+      {backupModalMode && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl border border-stone-200 w-full max-w-md overflow-hidden">
+            <div className="px-5 py-4 bg-[#261420] text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <Lock className="w-4 h-4 text-[#EFC415]" />
+                <h3 className="text-sm font-bold">
+                  {backupModalMode === 'export'
+                    ? 'Arbeitsstand sichern (JSON / Verschlüsselt)'
+                    : 'Verschlüsselten Arbeitsstand öffnen'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setBackupModalMode(null);
+                  setPendingEncryptedImport('');
+                  setBackupPassword('');
+                  setBackupModalError('');
+                }}
+                className="text-stone-300 hover:text-white p-1 rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs">
+              {backupModalMode === 'export' ? (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-amber-950 space-y-1">
+                  <p className="font-bold">DSGVO-Hinweis (Art. 32 DSGVO):</p>
+                  <p>
+                    Der Arbeitsstand enthält personenbezogene Daten inkl. Anschriften, E-Mails und IBANs. Für den Team-Austausch bitte mit Passwort (AES-256-GCM) verschlüsseln und unverschlüsselte Dateien niemals per E-Mail oder Messenger teilen.
+                  </p>
+                </div>
+              ) : (
+                <p className="text-stone-600">
+                  Diese Sicherungsdatei ist mit AES-256-GCM verschlüsselt. Bitte das beim Export gewählte Passwort eingeben:
+                </p>
+              )}
+
+              <div>
+                <label className="block text-[11px] font-semibold text-stone-700 mb-1">
+                  Passwort {backupModalMode === 'export' && '(mind. 8 Zeichen für Verschlüsselung)'}
+                </label>
+                <input
+                  type="password"
+                  value={backupPassword}
+                  onChange={e => setBackupPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full text-xs p-2.5 border border-stone-300 rounded-xl bg-white"
+                />
+              </div>
+
+              {backupModalError && (
+                <p className="text-xs font-semibold text-rose-600">{backupModalError}</p>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 bg-stone-50 border-t border-stone-200 flex flex-wrap justify-end gap-2">
+              {backupModalMode === 'export' ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={isProcessingBackup}
+                    onClick={handleConfirmPlainExport}
+                    className="px-3 py-2 rounded-xl border border-stone-300 hover:bg-stone-100 text-stone-700 text-xs font-semibold cursor-pointer"
+                  >
+                    Unverschlüsselt (nur lokal)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isProcessingBackup || backupPassword.length < 8}
+                    onClick={handleConfirmEncryptedExport}
+                    className="px-4 py-2 rounded-xl bg-[#9565C8] hover:bg-[#824EBB] disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Verschlüsselt speichern</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isProcessingBackup || !backupPassword}
+                  onClick={handleConfirmEncryptedImport}
+                  className="px-4 py-2 rounded-xl bg-[#9565C8] hover:bg-[#824EBB] disabled:opacity-40 text-white text-xs font-bold cursor-pointer disabled:cursor-not-allowed"
+                >
+                  Entschlüsseln &amp; laden
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

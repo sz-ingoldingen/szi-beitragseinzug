@@ -8,6 +8,8 @@ import {
   processContributions,
   generateAuditCsv,
   generateSepaCsv,
+  escapeCsvFormulaCell,
+  sanitizeBankCsvCell,
   calculateAge,
   getDefaultCutoffDate,
   isInvoicePayer,
@@ -2777,6 +2779,36 @@ describe('Ehrenamt & Ehrenmitglied vs. regulärer Vorstand (§ 1 Abs. 6)', () =>
       expect(lines[1]).toBe(
         '"Musterfrau, Erika";"DE89370400440532013000";"";"MANDAT-70003";"15.05.2021";"Mitgliedsbeitrag Schalmeienzug Ingoldingen e.V";"25,00"'
       );
+    });
+
+    it('verhindert CSV Formula Injection in SEPA-CSV, Audit-CSV und Escape-Helpern (H2)', () => {
+      expect(escapeCsvFormulaCell('=CMD|"/C calc"!A0')).toBe('\'=CMD|"/C calc"!A0');
+      expect(escapeCsvFormulaCell('+5,00')).toBe('+5,00');
+      expect(escapeCsvFormulaCell('-12,50')).toBe('-12,50');
+      expect(escapeCsvFormulaCell('+HYPERLINK("https://evil.example")')).toBe(
+        '\'+HYPERLINK("https://evil.example")'
+      );
+      expect(sanitizeBankCsvCell('=Max;Test', true)).toBe('Max,Test');
+
+      const member = createMember({
+        id: '70004',
+        firstName: 'Evil',
+        lastName: '=CMD()',
+        fullName: '=CMD() Evil',
+        accountHolder: '=CMD() Evil',
+        iban: 'DE89370400440532013000',
+        bic: '',
+        sepaMandate: '+MANDAT;1',
+        signatureDate: '15.05.2021',
+      });
+
+      const result = processContributions([member]);
+      const sepaCsv = generateSepaCsv(result.payerGroups, '@Beitrag;2026');
+      expect(sepaCsv).not.toMatch(/;[=+\-@]/);
+      expect(sepaCsv).toContain('Beitrag,2026');
+
+      const auditCsv = generateAuditCsv(result.payerGroups, result.unassignedMembers, result.inactiveMembers);
+      expect(auditCsv).toContain(";'=CMD() Evil;");
     });
   });
 });

@@ -45,9 +45,17 @@ export function loadClubInvoiceSettings(): ClubInvoiceSettings {
     if (!raw) return { ...DEFAULT_CLUB_INVOICE_SETTINGS };
     const parsed = JSON.parse(raw);
     const sanitized = sanitizeClubInvoiceSettings(parsed);
-    // Falls noch die alte ungültige Test-IBAN DE44 gespeichert war, automatisch auf DE98 migrieren
+    // Falls noch die alte ungültige Test-IBAN DE44 oder der alte Root-Logo-Pfad gespeichert war, automatisch migrieren
+    let migrated = false;
     if (sanitized.iban && sanitized.iban.replace(/\s+/g, '') === 'DE44654500700000000000') {
       sanitized.iban = DEFAULT_CLUB_INVOICE_SETTINGS.iban;
+      migrated = true;
+    }
+    if (sanitized.logoUrl === '/szi_wappen.svg') {
+      sanitized.logoUrl = DEFAULT_CLUB_INVOICE_SETTINGS.logoUrl;
+      migrated = true;
+    }
+    if (migrated) {
       try {
         window.localStorage.setItem(INVOICE_SETTINGS_STORAGE_KEY, JSON.stringify(sanitized));
       } catch {

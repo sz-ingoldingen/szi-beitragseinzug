@@ -1,10 +1,17 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
+  DONATION_ENTRIES_STORAGE_KEY,
+  clearAllLocalBrowserData,
+  clearLegacyDonationEntries,
+  consumeLegacyDonationEntries,
+  decryptWorkspaceBackupJson,
+  encryptWorkspaceBackupJson,
+  hasLegacyDonationEntries,
+  isEncryptedWorkspaceBackup,
   loadDonationEntries,
   loadTransferExportSettings,
   parseClubSettingsJson,
   parseDonationWorkspaceJson,
-  saveDonationEntries,
   saveTransferExportSettings,
   serializeClubSettingsJson,
   serializeDonationWorkspaceJson,
@@ -37,14 +44,27 @@ describe('donationStorage & Demodaten', () => {
     vi.stubGlobal('window', { localStorage: storageMock });
   });
 
-  it('speichert und lädt Vorgangsliste im LocalStorage', () => {
+  it('migriert und bereinigt ältere Vorgangsdaten aus dem LocalStorage sowie löscht alle Browser-Daten', () => {
     const demo = createDemoDonationEntries(2026);
     expect(loadDonationEntries()).toEqual([]);
+    expect(hasLegacyDonationEntries()).toBe(false);
 
-    saveDonationEntries(demo);
-    const loaded = loadDonationEntries();
+    mockStore[DONATION_ENTRIES_STORAGE_KEY] = JSON.stringify(demo);
+    expect(hasLegacyDonationEntries()).toBe(true);
+    const loaded = consumeLegacyDonationEntries();
     expect(loaded).toHaveLength(demo.length);
     expect(loaded[0].name).toBe('Markus Weber');
+    expect(hasLegacyDonationEntries()).toBe(false);
+
+    mockStore[DONATION_ENTRIES_STORAGE_KEY] = JSON.stringify(demo);
+    clearLegacyDonationEntries();
+    expect(hasLegacyDonationEntries()).toBe(false);
+
+    mockStore[DONATION_ENTRIES_STORAGE_KEY] = JSON.stringify(demo);
+    mockStore['szi_club_invoice_settings_v1'] = '{"clubName":"Test"}';
+    mockStore['szi_custom_rule_sets_v1'] = '[]';
+    clearAllLocalBrowserData();
+    expect(Object.keys(mockStore)).toHaveLength(0);
   });
 
   it('speichert und lädt Überweisungs-Exporteinstellungen', () => {
@@ -97,5 +117,63 @@ describe('donationStorage & Demodaten', () => {
     expect(warnings).toHaveLength(0);
     expect(entries).toHaveLength(3);
     expect(entries.map(e => e.type)).toEqual(['uebungsleiter', 'ehrenamt', 'geldspende']);
+  });
+
+  it('verschlüsselt und entschlüsselt Arbeitsstand-Exporte sicher mit AES-256-GCM (N3)', async () => {
+    const demo = createDemoDonationEntries(2026);
+    await expect(encryptWorkspaceBackupJson(demo, 'kurz')).rejects.toThrow(/8 Zeichen/);
+
+    const encrypted = await encryptWorkspaceBackupJson(demo, 'SicheresVereinsPasswort!2026');
+    expect(isEncryptedWorkspaceBackup(encrypted)).toBe(true);
+    expect(encrypted).not.toContain('Markus Weber');
+    expect(encrypted).not.toContain('DE93100000000000000003');
+
+    const decrypted = await decryptWorkspaceBackupJson(encrypted, 'SicheresVereinsPasswort!2026');
+    expect(decrypted).toHaveLength(demo.length);
+    expect(decrypted[0].name).toBe('Markus Weber');
+
+    await expect(decryptWorkspaceBackupJson(encrypted, 'FalschesPasswort')).rejects.toThrow(
+      /Falsches Passwort/
+    );
+    await expect(decryptWorkspaceBackupJson(encrypted, '')).rejects.toThrow(/Passwort/);
+
+    // Manipulierter Ciphertext wird per GCM Auth-Tag abgewiesen
+    const parsedEnc = JSON.parse(encrypted);
+    const bytes = Buffer.from(parsedEnc.ciphertext, 'base64');
+    bytes[0] ^= 0xff;
+    parsedEnc.ciphertext = bytes.toString('base64');
+    await expect(
+      decryptWorkspaceBackupJson(JSON.stringify(parsedEnc), 'SicheresVereinsPasswort!2026')
+    ).rejects.toThrow(/Falsches Passwort|beschädigte/);
+
+    // Ungültige KDF-/Format-Felder werden sauber abgewiesen
+    await expect(
+      decryptWorkspaceBackupJson(
+        JSON.stringify({ format: 'szi-encrypted-backup', kdf: { salt: 123 }, cipher: { iv: 'AA==' }, ciphertext: 'AA==' }),
+        'pw'
+      )
+    ).rejects.toThrow(/Ungültiges/);
+    await expect(
+      decryptWorkspaceBackupJson(
+        JSON.stringify({
+          format: 'szi-encrypted-backup',
+          kdf: { salt: '!!!invalid-base64!!!', iterations: 310000 },
+          cipher: { iv: 'AA==' },
+          ciphertext: 'AA==',
+        }),
+        'pw'
+      )
+    ).rejects.toThrow(/Ungültiges/);
+    await expect(
+      decryptWorkspaceBackupJson(
+        JSON.stringify({
+          format: 'szi-encrypted-backup',
+          kdf: { salt: 'AAAAAAAAAAAAAAAAAAAAAA==', iterations: 10 },
+          cipher: { iv: 'AAAAAAAAAAAAAAAA' },
+          ciphertext: 'AAAA',
+        }),
+        'pw'
+      )
+    ).rejects.toThrow(/KDF/);
   });
 });

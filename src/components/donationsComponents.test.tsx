@@ -4,9 +4,12 @@ import { ClubTaxSettingsPanel } from './ClubTaxSettingsPanel';
 import { DonationPasteModal } from './DonationPasteModal';
 import { DonationSendModal } from './DonationSendModal';
 import { DonationsWorkspace } from './DonationsWorkspace';
+import { Header } from './Header';
+import { InvoiceDocument, resolveSafeLogoSrc } from './InvoiceDocument';
+import { PayoutExportModal } from './PayoutExportModal';
 import { WaiverLinkPage } from './WaiverLinkPage';
 import { DEFAULT_CLUB_INVOICE_SETTINGS } from '../types/invoice';
-import { DonationEntry } from '../types/donations';
+import { DEFAULT_TRANSFER_EXPORT_SETTINGS, DonationEntry } from '../types/donations';
 import { buildWaiverShareUrl } from '../utils/donationParser';
 
 describe('Pauschalen & Spenden React-Komponenten (SSR-Integritätsprüfung)', () => {
@@ -135,6 +138,9 @@ describe('Pauschalen & Spenden React-Komponenten (SSR-Integritätsprüfung)', ()
     expect(html).toContain('Max Offen');
     expect(html).toContain('Blanko-PDF (ohne Auswahl)');
     expect(html).toContain('aria-pressed="false"');
+    expect(html).toContain('Datenschutzhinweise (Art. 13 / 14 DSGVO)');
+    expect(html).toContain('Widerspruch (Art. 21 DSGVO)');
+    expect(html).toContain('Anschrift und IBAN nicht im Link gespeichert');
     expect(html).not.toContain('DocuSign');
   });
 
@@ -172,5 +178,91 @@ describe('Pauschalen & Spenden React-Komponenten (SSR-Integritätsprüfung)', ()
     );
     expect(pasteHtml).toContain('TT.MM.JJJJ (optional)');
     expect(pasteHtml).toContain('An bestehende Liste anfügen');
+  });
+
+  it('Header zeigt sachliche Datenschutzanzeige und Browser-Daten-Löschen-Button (H3, K2)', () => {
+    const html = renderToStaticMarkup(
+      <Header activeArea="donations" onSelectArea={() => {}} onClearLocalData={() => {}} />
+    );
+    expect(html).toContain('Lokale Verarbeitung im Browser');
+    expect(html).not.toContain('DSGVO-sicher');
+    expect(html).toContain('Browser-Daten löschen');
+  });
+
+  it('PayoutExportModal sperrt SEPA-Export bei Muster-IBAN und warnt bei Freibetragsüberschreitung (M1, M4)', () => {
+    const payoutOverLimit: DonationEntry = {
+      ...sampleEntries[0],
+      id: 'pay-over',
+      name: 'Max Auszahlung',
+      iban: 'DE89370400440532013000',
+      amount: 1200,
+      status: 'auszahlung',
+    };
+    const html = renderToStaticMarkup(
+      <PayoutExportModal
+        isOpen={true}
+        onClose={() => {}}
+        entries={[payoutOverLimit]}
+        clubSettings={DEFAULT_CLUB_INVOICE_SETTINGS}
+        transferSettings={DEFAULT_TRANSFER_EXPORT_SETTINGS}
+        onSaveTransferSettings={() => {}}
+        onDownloadCsv={() => {}}
+      />
+    );
+    expect(html).toContain('Muster-IBAN');
+    expect(html).toContain('Jahresfreibetrag');
+    const sepaButtonMatch = html.match(/<button\b[^>]*>(?:(?!<\/button>).)*SEPA-Überweisung CSV(?:(?!<\/button>).)*<\/button>/s);
+    expect(sepaButtonMatch?.[0]).toContain('disabled=""');
+  });
+
+  it('InvoiceDocument löst relative und unsichere Logo-URLs sauber auf (Blocker 3, M3)', () => {
+    expect(resolveSafeLogoSrc('./szi_wappen.svg', '/szi-beitragseinzug/')).toBe(
+      '/szi-beitragseinzug/szi_wappen.svg'
+    );
+    expect(resolveSafeLogoSrc('/szi_wappen.svg', '/szi-beitragseinzug/')).toBe(
+      '/szi-beitragseinzug/szi_wappen.svg'
+    );
+    expect(resolveSafeLogoSrc('https://evil.example/tracker.png', '/szi-beitragseinzug/')).toBe(
+      '/szi-beitragseinzug/szi_wappen.svg'
+    );
+
+    const html = renderToStaticMarkup(
+      <InvoiceDocument
+        data={{
+          invoiceNumber: 'RE-2026-1001',
+          invoiceDate: '06.12.2026',
+          dueDate: '20.12.2026',
+          payerId: '1001',
+          payerName: 'Max Tester',
+          street: 'Weg 1',
+          zipCity: '88456 Ingoldingen',
+          isFamily: false,
+          memberCount: 1,
+          items: [{ memberId: '1001', memberName: 'Max Tester', status: 'active', description: 'Beitrag', amount: 25 }],
+          totalAmount: 25,
+          remittanceInfo: 'RE-2026-1001',
+        }}
+        settings={{ ...DEFAULT_CLUB_INVOICE_SETTINGS, logoUrl: 'https://evil.example/pixel.png' }}
+      />
+    );
+    expect(html).not.toContain('evil.example');
+    expect(html).toContain('szi_wappen.svg');
+  });
+
+  it('DonationsWorkspace arbeitet im RAM mit IBAN-Maskierung, Einzel-PDF-Button und Muster-Stammdaten-Hinweis', () => {
+    const html = renderToStaticMarkup(
+      <DonationsWorkspace
+        entries={sampleEntries}
+        onEntriesChange={() => {}}
+        clubSettings={DEFAULT_CLUB_INVOICE_SETTINGS}
+        onSaveClubSettings={() => {}}
+        rawMembers={[]}
+        onDownloadCsv={() => {}}
+      />
+    );
+    expect(html).toContain('Nur im RAM');
+    expect(html).toContain('Datenschutz aktiv');
+    expect(html).toContain('Muster-Stammdaten aktiv');
+    expect(html).toContain('Einzel-PDF Spendenbescheinigung für diese Person herunterladen');
   });
 });

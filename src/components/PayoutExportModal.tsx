@@ -12,12 +12,15 @@ import {
   DonationEntry,
   DonationTransferExportSettings,
 } from '../types/donations';
-import { ClubInvoiceSettings } from '../types/invoice';
+import { ClubInvoiceSettings, DEFAULT_CLUB_INVOICE_SETTINGS } from '../types/invoice';
 import {
+  computeAllowanceLimitWarnings,
   generatePayoutAuditCsv,
   generatePayoutSepaCsv,
+  isPlaceholderClubIban,
   isRealSepaIban,
 } from '../utils/donationParser';
+import { downloadBlobFile } from '../utils/download';
 
 interface PayoutExportModalProps {
   isOpen: boolean;
@@ -64,10 +67,21 @@ export function PayoutExportModal({
     [payoutEntries]
   );
 
+  const allowanceLimitHits = useMemo(() => {
+    const warnings = computeAllowanceLimitWarnings(entries);
+    return payoutEntries
+      .filter(e => Boolean(warnings[e.id]))
+      .map(e => ({ entry: e, warning: warnings[e.id] }));
+  }, [entries, payoutEntries]);
+
   const totalPayoutEuro = useMemo(
     () => payoutEntries.reduce((sum, e) => sum + e.amount, 0),
     [payoutEntries]
   );
+
+  const clubIbanValid = isRealSepaIban(clubSettings.iban);
+  const clubIbanPlaceholder = isPlaceholderClubIban(clubSettings.iban);
+  const canExportSepaTransfer = validIbanPayouts.length > 0 && clubIbanValid && !clubIbanPlaceholder;
 
   const previewCsv = useMemo(() => {
     if (validIbanPayouts.length === 0) return '';
@@ -77,6 +91,7 @@ export function PayoutExportModal({
   if (!isOpen) return null;
 
   const handleDownloadSepaTransfer = () => {
+    if (!canExportSepaTransfer) return;
     onSaveTransferSettings(draft);
     const csv = generatePayoutSepaCsv(payoutEntries, clubSettings, draft);
     onDownloadCsv(csv, `SZI_SEPA_Ueberweisungen_Pauschalen_${new Date().getFullYear()}.csv`);
@@ -94,15 +109,11 @@ export function PayoutExportModal({
       setIsGeneratingPdf(true);
       const { generatePayoutVoucherPdf } = await import('../utils/donationPdf');
       const bytes = await generatePayoutVoucherPdf(payoutEntries, clubSettings);
-      const blob = new Blob([new Uint8Array(bytes)], { type: 'application/pdf' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `SZI_Auszahlungsbeleg_Pauschalen_${new Date().getFullYear()}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 0);
+      downloadBlobFile(
+        new Uint8Array(bytes),
+        'application/pdf',
+        `SZI_Auszahlungsbeleg_Pauschalen_${new Date().getFullYear()}.pdf`
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'PDF konnte nicht erstellt werden.';
       setPdfError(`Fehler bei der Beleg-Erstellung: ${msg}`);
@@ -153,11 +164,26 @@ export function PayoutExportModal({
                 </div>
               )}
 
-              {!isRealSepaIban(clubSettings.iban) && (
+              {allowanceLimitHits.length > 0 && (
+                <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 text-xs text-amber-900 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div>
+                    <strong>Hinweis (§ 3 Nr. 26 / 26a EStG):</strong>{' '}
+                    {allowanceLimitHits
+                      .map(h => `${h.entry.name} (${h.warning})`)
+                      .join(' • ')}
+                    . Übersteigende Beträge können steuer- bzw. sozialversicherungspflichtig sein.
+                  </div>
+                </div>
+              )}
+
+              {(!clubIbanValid || clubIbanPlaceholder) && (
                 <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-900 flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                   <span>
-                    Die Vereins-IBAN in den Stammdaten ist ungültig oder noch nicht hinterlegt. Bitte in „Vereins- & Finanzamtsdaten“ prüfen.
+                    {clubIbanPlaceholder
+                      ? `In den Stammdaten ist noch die Muster-IBAN (${DEFAULT_CLUB_INVOICE_SETTINGS.iban}) hinterlegt. Der SEPA-Überweisungs-Export ist gesperrt, bis die echte Vereins-IBAN eingetragen wurde.`
+                      : 'Die Vereins-IBAN in den Stammdaten ist ungültig oder noch nicht hinterlegt. Der SEPA-Überweisungs-Export ist gesperrt – bitte in „Vereins- & Finanzamtsdaten“ prüfen.'}
                   </span>
                 </div>
               )}
@@ -273,9 +299,9 @@ export function PayoutExportModal({
 
                 <button
                   type="button"
-                  disabled={validIbanPayouts.length === 0}
+                  disabled={!canExportSepaTransfer}
                   onClick={handleDownloadSepaTransfer}
-                  className="p-4 rounded-xl bg-[#9565C8] hover:bg-[#824EBB] disabled:opacity-40 text-white text-left space-y-1.5 cursor-pointer shadow-sm transition"
+                  className="p-4 rounded-xl bg-[#9565C8] hover:bg-[#824EBB] disabled:opacity-40 disabled:cursor-not-allowed text-white text-left space-y-1.5 cursor-pointer shadow-sm transition"
                 >
                   <div className="flex items-center gap-2 font-bold text-xs">
                     <Download className="w-4 h-4 text-[#EFC415]" />

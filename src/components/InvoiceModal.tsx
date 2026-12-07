@@ -18,6 +18,7 @@ import {
   ClubInvoiceSettings,
   DEFAULT_CLUB_INVOICE_SETTINGS,
   InvoiceDocumentData,
+  clubInvoiceSettingsSchema,
 } from '../types/invoice';
 import {
   loadClubInvoiceSettings,
@@ -48,6 +49,7 @@ export function InvoiceModal({
   const [settings, setSettings] = useState<ClubInvoiceSettings>(() => clubSettings ?? loadClubInvoiceSettings());
   const [tempSettings, setTempSettings] = useState<ClubInvoiceSettings>(settings);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string>('');
+  const [saveErrorMsg, setSaveErrorMsg] = useState<string>('');
 
   useEffect(() => {
     if (clubSettings) {
@@ -143,9 +145,18 @@ export function InvoiceModal({
 
   // Einstellungen speichern
   const handleSaveSettings = () => {
-    saveClubInvoiceSettings(tempSettings);
-    setSettings(tempSettings);
-    onSaveClubSettings?.(tempSettings);
+    const validated = clubInvoiceSettingsSchema.safeParse(tempSettings);
+    if (!validated.success) {
+      setSaveSuccessMsg('');
+      setSaveErrorMsg(
+        validated.error.issues[0]?.message || 'Bitte ungültige Stammdaten korrigieren.'
+      );
+      return;
+    }
+    setSaveErrorMsg('');
+    saveClubInvoiceSettings(validated.data);
+    setSettings(validated.data);
+    onSaveClubSettings?.(validated.data);
     setSaveSuccessMsg('Einstellungen erfolgreich gespeichert.');
     setTimeout(() => setSaveSuccessMsg(''), 3000);
   };
@@ -429,6 +440,11 @@ export function InvoiceModal({
                       {saveSuccessMsg && (
                         <span className="text-xs text-emerald-700 font-semibold bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
                           {saveSuccessMsg}
+                        </span>
+                      )}
+                      {saveErrorMsg && (
+                        <span className="text-xs text-rose-700 font-semibold bg-rose-50 px-2.5 py-1 rounded-lg border border-rose-200">
+                          {saveErrorMsg}
                         </span>
                       )}
                       <button

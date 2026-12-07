@@ -10,9 +10,18 @@ import {
   AlertTriangle,
   Landmark,
 } from 'lucide-react';
-import { ClubInvoiceSettings, DEFAULT_CLUB_INVOICE_SETTINGS } from '../types/invoice';
-import { getTaxExemptionValidityWarning, isRealSepaIban } from '../utils/donationParser';
+import {
+  ClubInvoiceSettings,
+  DEFAULT_CLUB_INVOICE_SETTINGS,
+  clubInvoiceSettingsSchema,
+} from '../types/invoice';
+import {
+  getClubPlaceholderWarnings,
+  getTaxExemptionValidityWarning,
+  isRealSepaIban,
+} from '../utils/donationParser';
 import { parseClubSettingsJson, serializeClubSettingsJson } from '../utils/donationStorage';
+import { downloadBlobFile } from '../utils/download';
 
 interface ClubTaxSettingsPanelProps {
   settings: ClubInvoiceSettings;
@@ -42,6 +51,7 @@ export function ClubTaxSettingsPanel({
   }, []);
 
   const validityWarning = getTaxExemptionValidityWarning(draft);
+  const placeholderWarnings = getClubPlaceholderWarnings(draft);
 
   const showSuccess = (msg: string) => {
     setErrorMsg('');
@@ -53,7 +63,15 @@ export function ClubTaxSettingsPanel({
   };
 
   const handleSave = () => {
-    onSave(draft);
+    const validated = clubInvoiceSettingsSchema.safeParse(draft);
+    if (!validated.success) {
+      setNotice('');
+      setErrorMsg(
+        validated.error.issues[0]?.message || 'Bitte ungültige Eingaben in den Stammdaten korrigieren.'
+      );
+      return;
+    }
+    onSave(validated.data);
     showSuccess('Vereins- & Finanzamtsdaten gespeichert.');
   };
 
@@ -67,16 +85,15 @@ export function ClubTaxSettingsPanel({
   };
 
   const handleExportJson = () => {
+    if (
+      !window.confirm(
+        'DSGVO-Hinweis (Art. 32 DSGVO): Die exportierte Datei „SZI_Vereins_Finanzamtsdaten.json“ enthält unverschlüsselte Vereins-, Vorstands-, Steuer- und Kontodaten (IBAN). Bitte sicher lokal ablegen und nicht unverschlüsselt per E-Mail oder Messenger teilen. Export fortsetzen?'
+      )
+    ) {
+      return;
+    }
     const json = serializeClubSettingsJson(draft);
-    const blob = new Blob([json], { type: 'application/json;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'SZI_Vereins_Finanzamtsdaten.json';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 0);
+    downloadBlobFile(json, 'application/json;charset=utf-8;', 'SZI_Vereins_Finanzamtsdaten.json');
   };
 
   const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -175,6 +192,15 @@ export function ClubTaxSettingsPanel({
         <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-xl p-3 text-xs flex items-start gap-2">
           <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
           <span>{validityWarning}</span>
+        </div>
+      )}
+
+      {placeholderWarnings.length > 0 && (
+        <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-xl p-3 text-xs flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <span>
+            <strong>Muster-/Platzhalterdaten aktiv:</strong> {placeholderWarnings.join(', ')}. Bitte vor produktiven Spendenbescheinigungen oder Bankexporten durch echte Vereinsdaten ersetzen.
+          </span>
         </div>
       )}
 
