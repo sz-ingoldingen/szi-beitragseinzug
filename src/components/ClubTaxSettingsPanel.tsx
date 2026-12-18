@@ -435,7 +435,7 @@ export function ClubTaxSettingsPanel({
               type="email"
               value={draft.waiverRecipientEmail}
               onChange={e => setDraft({ ...draft, waiverRecipientEmail: e.target.value })}
-              placeholder="kassier@schalmeienzug-ingoldingen.de"
+              placeholder="kassier@schalmeien-ingoldingen.de"
               className="w-full text-xs p-2 border border-stone-300 rounded-lg bg-white"
             />
             <p className="text-[10px] text-stone-500 mt-1">

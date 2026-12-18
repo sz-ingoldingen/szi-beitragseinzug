@@ -130,8 +130,8 @@ export const DEFAULT_CLUB_INVOICE_SETTINGS: ClubInvoiceSettings = {
   department: 'Kassier & Beitragsverwaltung',
   addressLine1: 'Winterstetter Str. 2',
   addressLine2: '88456 Ingoldingen',
-  email: 'info@schalmeienzug-ingoldingen.de',
-  website: 'www.schalmeienzug-ingoldingen.de',
+  email: 'info@schalmeien-ingoldingen.de',
+  website: 'www.schalmeien-ingoldingen.de',
   phone: '',
   bankName: 'Kreissparkasse Biberach',
   iban: 'DE98654500700000000000', // Kreissparkasse Biberach (valide IBAN mit Prüfziffer 98)
@@ -156,5 +156,5 @@ export const DEFAULT_CLUB_INVOICE_SETTINGS: ClubInvoiceSettings = {
   charitablePurpose: 'Förderung von Kunst und Kultur sowie des traditionellen Brauchtums',
   nonDeductibleMembershipFees: true,
   receiptPlace: 'Ingoldingen',
-  waiverRecipientEmail: 'kassier@schalmeienzug-ingoldingen.de',
+  waiverRecipientEmail: 'kassier@schalmeien-ingoldingen.de',
 };

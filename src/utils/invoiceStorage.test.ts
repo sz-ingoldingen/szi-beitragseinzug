@@ -219,13 +219,13 @@ describe('invoiceStorage & Invoice Helpers', () => {
     expect(isSafeLogoUrl('data:image/png;base64,AAAA')).toBe(true);
     expect(isSafeLogoUrl('https://sz-ingoldingen.github.io/szi-beitragseinzug/logo.png')).toBe(true);
 
-    expect(isSafeLogoUrl('https://www.schalmeienzug-ingoldingen.de/logo.png')).toBe(false);
+    expect(isSafeLogoUrl('https://www.schalmeien-ingoldingen.de/logo.png')).toBe(false);
     expect(isSafeLogoUrl('https://evil.example/tracker.png')).toBe(false);
     expect(isSafeLogoUrl('javascript:alert(1)')).toBe(false);
     expect(isSafeLogoUrl('//evil.example/logo.png')).toBe(false);
     expect(isSafeLogoUrl('data:image/svg+xml;base64,AAAA')).toBe(false);
 
-    expect(isValidOptionalEmail('kassier@schalmeienzug-ingoldingen.de')).toBe(true);
+    expect(isValidOptionalEmail('kassier@schalmeien-ingoldingen.de')).toBe(true);
     expect(isValidOptionalEmail('')).toBe(true);
     expect(isValidOptionalEmail('ungueltig\r\nbcc:evil@example.com')).toBe(false);
     expect(isValidOptionalEmail('a@b.de,c@d.de')).toBe(false);
