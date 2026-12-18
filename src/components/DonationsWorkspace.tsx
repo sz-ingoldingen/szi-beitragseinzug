@@ -685,7 +685,8 @@ export function DonationsWorkspace({
   };
 
   return (
-    <div className="space-y-5" onPaste={handleDirectTablePaste}>
+    <div onPaste={handleDirectTablePaste}>
+      <div className="space-y-5">
       {/* Steuerungs- und Aktionsleiste */}
       <div className="bg-white rounded-2xl border border-[#DFD0F2] p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -1646,9 +1647,13 @@ export function DonationsWorkspace({
 
           {/* Platzhalter für die fixierte Export-Fußleiste, damit die letzte Zeile nicht verdeckt wird */}
           <div className="h-36 sm:h-24" aria-hidden="true" />
+        </>
+      )}
+      </div>
 
-          {/* Sticky Bottom Export Bar */}
-          <div className="fixed bottom-0 left-0 right-0 bg-[#261420]/95 backdrop-blur-md text-white border-t-2 border-[#AC8AD7] shadow-2xl p-4 z-40">
+      {/* Sticky Bottom Export Bar */}
+      {entries.length > 0 && (
+        <div className="fixed bottom-0 left-0 right-0 bg-[#261420]/95 backdrop-blur-md text-white border-t-2 border-[#AC8AD7] shadow-2xl p-4 z-40">
             <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
               <div className="text-xs sm:text-sm">
                 <span className="font-bold text-white">
@@ -1697,8 +1702,7 @@ export function DonationsWorkspace({
                 </button>
               </div>
             </div>
-          </div>
-        </>
+        </div>
       )}
 
       {/* Modals */}
