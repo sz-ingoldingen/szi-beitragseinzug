@@ -1644,6 +1644,9 @@ export function DonationsWorkspace({
             </div>
           </div>
 
+          {/* Platzhalter für die fixierte Export-Fußleiste, damit die letzte Zeile nicht verdeckt wird */}
+          <div className="h-36 sm:h-24" aria-hidden="true" />
+
           {/* Sticky Bottom Export Bar */}
           <div className="fixed bottom-0 left-0 right-0 bg-[#261420]/95 backdrop-blur-md text-white border-t-2 border-[#AC8AD7] shadow-2xl p-4 z-40">
             <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">

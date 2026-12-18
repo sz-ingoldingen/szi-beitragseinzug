@@ -1223,21 +1223,61 @@ export function buildWaiverShareUrl(
   return `${base}#erklaerung?d=${token}`;
 }
 
+function formatWaiverMessageContext(
+  entry: DonationEntry,
+  clubSettings: ClubInvoiceSettings
+): {
+  artLabel: string;
+  amountStr: string;
+  activityPeriod: string;
+  legalClubName: string;
+} {
+  return {
+    artLabel: DONATION_TYPE_LABELS[entry.type],
+    amountStr: `${entry.amount.toFixed(2).replace('.', ',')} €`,
+    activityPeriod: formatActivityAndPeriod(
+      entry.activity || DONATION_TYPE_SHORT_LABELS[entry.type],
+      entry.billingYear,
+      entry.date
+    ),
+    legalClubName: formatClubLegalName(clubSettings.clubName),
+  };
+}
+
+/**
+ * Erzeugt einen kompakten Begleittext inkl. persönlichem Direkt-Link zum Kopieren
+ * (z. B. für Messenger oder manuelle E-Mails).
+ */
+export function buildWaiverShareText(
+  entry: DonationEntry,
+  clubSettings: ClubInvoiceSettings,
+  waiverUrl: string
+): string {
+  const { artLabel, amountStr, activityPeriod, legalClubName } = formatWaiverMessageContext(
+    entry,
+    clubSettings
+  );
+
+  return [
+    `Hallo ${entry.name.trim()},`,
+    '',
+    `für deine Tätigkeit (${activityPeriod}) besteht beim ${legalClubName} ein Anspruch über ${amountStr} (${artLabel}).`,
+    `Bitte wähle über deinen persönlichen Link zwischen Auszahlung oder freiwilligem Verzicht (Rückspende):`,
+    waiverUrl,
+  ].join('\n');
+}
+
 export function buildTreasurerEmailHref(
   entry: DonationEntry,
   clubSettings: ClubInvoiceSettings,
   waiverUrl: string
 ): string {
-  const artLabel = DONATION_TYPE_LABELS[entry.type];
-  const amountStr = `${entry.amount.toFixed(2).replace('.', ',')} €`;
-  const activityPeriod = formatActivityAndPeriod(
-    entry.activity || DONATION_TYPE_SHORT_LABELS[entry.type],
-    entry.billingYear,
-    entry.date
+  const { artLabel, amountStr, activityPeriod, legalClubName } = formatWaiverMessageContext(
+    entry,
+    clubSettings
   );
   const claimBasisText = formatClaimBasis(entry.claimBasis, entry.date);
   const dueDateText = entry.dueDate?.trim() ? formatDateToGerman(entry.dueDate.trim()) : '';
-  const legalClubName = formatClubLegalName(clubSettings.clubName);
   const subject = `${artLabel}: Erklärung zur Auszahlung oder zum Verzicht auf die Vergütung (${entry.name})`;
 
   const actionBlock = `Bitte öffne folgenden persönlichen Link, wähle genau eine der beiden Optionen („Auszahlung auf mein Konto“ oder „Freiwilliger Verzicht auf die Auszahlung (Rückspende)“) aus und sende deine Rückmeldung ab:\n${waiverUrl}`;

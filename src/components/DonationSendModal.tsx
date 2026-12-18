@@ -18,6 +18,7 @@ import { ClubInvoiceSettings } from '../types/invoice';
 import {
   buildTreasurerEmailHref,
   buildWaiverLinkPayload,
+  buildWaiverShareText,
   buildWaiverShareUrl,
   formatActivityAndPeriod,
   formatClaimBasis,
@@ -105,6 +106,7 @@ export function DonationSendModal({
       visibleAllowanceEntries.map(entry => {
         const isLinkValid = Boolean(entry.name.trim()) && entry.amount > 0;
         const url = isLinkValid ? buildWaiverShareUrl(entry, clubSettings) : '';
+        const shareText = isLinkValid ? buildWaiverShareText(entry, clubSettings, url) : '';
         const mailHref = isLinkValid
           ? buildTreasurerEmailHref(entry, clubSettings, url)
           : '#';
@@ -112,6 +114,7 @@ export function DonationSendModal({
           entry,
           isLinkValid,
           url,
+          shareText,
           mailHref,
           isLongMailto: isLinkValid && mailHref.length > 1900,
         };
@@ -256,7 +259,7 @@ export function DonationSendModal({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-stone-100">
-                  {entryActions.map(({ entry, isLinkValid, url, mailHref, isLongMailto }) => {
+                  {entryActions.map(({ entry, isLinkValid, url, shareText, mailHref, isLongMailto }) => {
                     const isFocused = focusEntryId === entry.id;
                     return (
                       <tr
@@ -298,10 +301,11 @@ export function DonationSendModal({
                             <div className="flex flex-wrap justify-end gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => handleCopy(entry.id, url)}
+                                onClick={() => handleCopy(`${entry.id}:url`, url)}
+                                title="Nur den persönlichen Direkt-Link kopieren"
                                 className="px-2.5 py-1.5 rounded-lg border border-stone-300 hover:bg-stone-100 text-stone-700 font-medium flex items-center gap-1 cursor-pointer"
                               >
-                                {copiedId === entry.id ? (
+                                {copiedId === `${entry.id}:url` ? (
                                   <>
                                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                                     <span>Kopiert</span>
@@ -310,6 +314,25 @@ export function DonationSendModal({
                                   <>
                                     <Copy className="w-3.5 h-3.5" />
                                     <span>Link kopieren</span>
+                                  </>
+                                )}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleCopy(`${entry.id}:text`, shareText)}
+                                title="Kurzen Begleittext inkl. Direkt-Link kopieren (z. B. für Messenger/E-Mail)"
+                                className="px-2.5 py-1.5 rounded-lg border border-stone-300 hover:bg-stone-100 text-stone-700 font-medium flex items-center gap-1 cursor-pointer"
+                              >
+                                {copiedId === `${entry.id}:text` ? (
+                                  <>
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                    <span>Kopiert</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5" />
+                                    <span>Text + Link</span>
                                   </>
                                 )}
                               </button>

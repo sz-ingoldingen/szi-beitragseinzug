@@ -21,6 +21,7 @@ import {
   isRealSepaIban,
 } from '../utils/donationParser';
 import { parseClubSettingsJson, serializeClubSettingsJson } from '../utils/donationStorage';
+import { isValidCreditorId, normalizeBankIdentifier } from '../utils/sepaCalculator';
 import { downloadBlobFile } from '../utils/download';
 
 interface ClubTaxSettingsPanelProps {
@@ -270,6 +271,43 @@ export function ClubTaxSettingsPanel({
               onChange={e => setDraft({ ...draft, iban: e.target.value })}
               className="w-full text-xs p-2 border border-stone-300 rounded-lg font-mono bg-white"
             />
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-[11px] font-semibold text-stone-700">
+                SEPA-Gläubiger-ID (Beitragseinzug)
+              </label>
+              {draft.creditorId.trim() && (() => {
+                const isPlaceholder =
+                  normalizeBankIdentifier(draft.creditorId) ===
+                  DEFAULT_CLUB_INVOICE_SETTINGS.creditorId;
+                const isValid = isValidCreditorId(draft.creditorId);
+                return (
+                  <span
+                    className={`text-[10px] font-semibold ${
+                      isPlaceholder
+                        ? 'text-amber-700'
+                        : isValid
+                          ? 'text-emerald-700'
+                          : 'text-rose-600'
+                    }`}
+                  >
+                    {isPlaceholder ? 'Muster-ID' : isValid ? 'Gültig' : 'Format ungültig'}
+                  </span>
+                );
+              })()}
+            </div>
+            <input
+              type="text"
+              value={draft.creditorId}
+              onChange={e => setDraft({ ...draft, creditorId: e.target.value })}
+              placeholder="z. B. DE98ZZZ09999999999 (leer lassen, falls nicht genutzt)"
+              className="w-full text-xs p-2 border border-stone-300 rounded-lg font-mono bg-white"
+            />
+            <p className="text-[10px] text-stone-500 mt-1">
+              Wird für SEPA-Lastschriften im Beitragseinzug verwendet (für Pauschalen/Überweisungen optional).
+            </p>
           </div>
 
           <div className="grid grid-cols-2 gap-2">

@@ -91,6 +91,8 @@ describe('Pauschalen & Spenden React-Komponenten (SSR-Integritätsprüfung)', ()
     expect(htmlDefault).toContain('Auch bereits beantwortete / erledigte Pauschalen anzeigen (1)');
     // Unvollständiger Entwurf ("open-invalid") darf nicht im Bulk-Versenden-Zähler landen (nur 1 gültiger Entwurf!)
     expect(htmlDefault).toContain('Alle offenen Entwürfe (1) als „Versendet“ markieren');
+    expect(htmlDefault).toContain('Link kopieren');
+    expect(htmlDefault).toContain('Text + Link');
 
     // Mit focusEntryId auf abgeschlossene Zeile wird diese gezielt eingeblendet
     const htmlFocused = renderToStaticMarkup(
@@ -171,6 +173,7 @@ describe('Pauschalen & Spenden React-Komponenten (SSR-Integritätsprüfung)', ()
       <ClubTaxSettingsPanel settings={longPurposeSettings} onSave={() => {}} />
     );
     expect(settingsHtml).toContain('Sehr lange Zwecktexte');
+    expect(settingsHtml).toContain('SEPA-Gläubiger-ID (Beitragseinzug)');
     expect(settingsHtml).not.toContain('DocuSign');
 
     const pasteHtml = renderToStaticMarkup(

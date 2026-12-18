@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   assignSequentialReceiptNumbers,
   buildTreasurerEmailHref,
+  buildWaiverShareText,
   buildWaiverShareUrl,
   computeAllowanceLimitWarnings,
   decodeWaiverLinkPayload,
@@ -521,6 +522,36 @@ describe('donationParser & Exporters', () => {
     expect(decodedHref).toContain('960,00 €');
     expect(decodedHref).toContain('Datenschutzhinweis (Art. 13 DSGVO)');
     expect(decodedHref.toLowerCase()).not.toContain('docusign');
+  });
+
+  it('erzeugt kompakten Begleittext mit persönlichem Direkt-Link zum Kopieren', () => {
+    const entry: DonationEntry = {
+      id: 'copy-1',
+      name: 'Hans Huber',
+      street: 'Beispielweg 3',
+      zipCity: '88456 Ingoldingen',
+      email: 'hans@example.com',
+      iban: '',
+      bic: '',
+      type: 'ehrenamt',
+      amount: 960,
+      activity: '1. Vorstand',
+      billingYear: '2026',
+      claimBasis: 'Ausschussbeschluss',
+      date: '23.11.2026',
+      dueDate: '',
+      waiverDate: '',
+      status: 'entwurf',
+      selected: true,
+      notes: '',
+    };
+
+    const shareUrl = buildWaiverShareUrl(entry, DEFAULT_CLUB_INVOICE_SETTINGS, 'https://example.org/app/');
+    const text = buildWaiverShareText(entry, DEFAULT_CLUB_INVOICE_SETTINGS, shareUrl);
+    expect(text).toContain('Hallo Hans Huber,');
+    expect(text).toContain('1. Vorstand / 2026');
+    expect(text).toContain('960,00 €');
+    expect(text).toContain(shareUrl);
   });
 
   it('validiert Pflichtfelder für Zuwendungsbestätigungen', () => {
