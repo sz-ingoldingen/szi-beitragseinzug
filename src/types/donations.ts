@@ -36,6 +36,8 @@ export interface DonationEntry {
   notes: string;
   /** Fortlaufende Belegnummer der ausgestellten Zuwendungsbestätigung (z. B. "ZB-2026-0001") */
   receiptNumber?: string;
+  /** Datum des Vorab-E-Mail-Versands der unterschriftslosen Zuwendungsbestätigung (z. B. "22.12.2026") */
+  previewSentAt?: string;
 }
 
 export type TransferCsvFormat = 'atruvia' | 'compact';
@@ -108,6 +110,7 @@ export const donationEntrySchema = z.object({
   selected: z.boolean().default(true),
   notes: z.string().default(''),
   receiptNumber: z.string().default(''),
+  previewSentAt: z.string().default(''),
 });
 
 export const donationWorkspaceExportSchema = z.object({

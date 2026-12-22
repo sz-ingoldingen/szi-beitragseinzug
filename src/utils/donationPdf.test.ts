@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { PDFArray, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import {
+  fetchOfficialReceiptTemplateBytes,
   generateBatchDonationReceiptsPdf,
   generatePayoutVoucherPdf,
   generateSingleDonationReceiptPdf,
@@ -12,7 +13,15 @@ import {
 } from './donationPdf';
 import { DEFAULT_CLUB_INVOICE_SETTINGS } from '../types/invoice';
 import { createDemoDonationEntries } from './donationSampleData';
-import { buildWaiverLinkPayload } from './donationParser';
+import {
+  assignSequentialReceiptNumbers,
+  buildReceiptPdfFileName,
+  buildReceiptPreviewEmailBody,
+  buildReceiptPreviewEmailHref,
+  buildReceiptPreviewEmailSubject,
+  buildWaiverLinkPayload,
+} from './donationParser';
+import { downloadBlobFile } from './download';
 
 describe('donationPdf (BMF Anlage 3 Sammel-PDF & Belege)', () => {
   const templatePath = path.resolve(
@@ -315,5 +324,169 @@ describe('donationPdf (BMF Anlage 3 Sammel-PDF & Belege)', () => {
     });
     const choiceDoc = await PDFDocument.load(choiceBytes);
     expect(choiceDoc.getPageCount()).toBe(1);
+  });
+
+  it('kennzeichnet unterschriftslose E-Mail-Vorabkopien optional als VORABKOPIE, ohne reguläre Originale oder Erledigt-Duplikate zu verändern', async () => {
+    const templateBytes = fs.readFileSync(templatePath);
+    const openWaiver = {
+      ...createDemoDonationEntries(2026)[0],
+      status: 'verzicht' as const,
+      receiptNumber: 'ZB-2026-0011',
+    };
+
+    const previewBytes = await generateSingleDonationReceiptPdf(
+      openWaiver,
+      DEFAULT_CLUB_INVOICE_SETTINGS,
+      templateBytes,
+      '22.12.2026',
+      { isPreviewCopy: true }
+    );
+    const previewDoc = await PDFDocument.load(previewBytes);
+    const previewText = decodeStreamsFromPage(previewDoc, 0);
+    expect(previewText).toContain('Beleg-Nr.: ZB-2026-0011');
+    expect(previewText).toContain('VORABKOPIE (ohne Unterschrift)');
+    expect(previewText).not.toContain('ZWEITSCHRIFT / DUPLIKAT');
+
+    const originalBytes = await generateSingleDonationReceiptPdf(
+      openWaiver,
+      DEFAULT_CLUB_INVOICE_SETTINGS,
+      templateBytes,
+      '22.12.2026'
+    );
+    const originalDoc = await PDFDocument.load(originalBytes);
+    const originalText = decodeStreamsFromPage(originalDoc, 0);
+    expect(originalText).toContain('Beleg-Nr.: ZB-2026-0011');
+    expect(originalText).not.toContain('VORABKOPIE');
+    expect(originalText).not.toContain('ZWEITSCHRIFT / DUPLIKAT');
+
+    const doneEntry = { ...openWaiver, status: 'erledigt' as const };
+    const duplicateBytes = await generateSingleDonationReceiptPdf(
+      doneEntry,
+      DEFAULT_CLUB_INVOICE_SETTINGS,
+      templateBytes,
+      '22.12.2026',
+      { isPreviewCopy: true }
+    );
+    const duplicateDoc = await PDFDocument.load(duplicateBytes);
+    const duplicateText = decodeStreamsFromPage(duplicateDoc, 0);
+    expect(duplicateText).toContain('ZWEITSCHRIFT / DUPLIKAT');
+    expect(duplicateText).not.toContain('VORABKOPIE');
+  });
+
+  it('durchläuft den kompletten Prozess von Verzicht -> Vorab-PDF + Download + mailto -> Originaldruck -> Erledigt-Duplikat', async () => {
+    const rawTemplate = fs.readFileSync(templatePath);
+    const templateArrayBuffer = rawTemplate.buffer.slice(
+      rawTemplate.byteOffset,
+      rawTemplate.byteOffset + rawTemplate.byteLength
+    );
+
+    const fetchedUrls: string[] = [];
+    const createdAnchor = { href: '', download: '', click: vi.fn() };
+    const appended: unknown[] = [];
+    const removed: unknown[] = [];
+    const revokedUrls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        fetchedUrls.push(url);
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => templateArrayBuffer,
+        };
+      })
+    );
+    vi.stubGlobal('document', {
+      createElement: vi.fn(() => createdAnchor),
+      body: {
+        appendChild: vi.fn((el: unknown) => appended.push(el)),
+        removeChild: vi.fn((el: unknown) => removed.push(el)),
+      },
+    });
+    vi.stubGlobal('URL', {
+      createObjectURL: vi.fn(() => 'blob:mock-receipt-url'),
+      revokeObjectURL: vi.fn((url: string) => revokedUrls.push(url)),
+    });
+
+    try {
+      const baseWaiver = {
+        ...createDemoDonationEntries(2026)[0],
+        id: 'e2e-waiver-1',
+        name: 'Klara Verzicht',
+        email: 'klara@example.com',
+        status: 'verzicht' as const,
+        receiptNumber: '',
+      };
+
+      // 1. Belegnummer einmalig vorab vergeben
+      const step1 = assignSequentialReceiptNumbers([baseWaiver.id], [baseWaiver], 2026);
+      const numberedWaiver = step1.entries[0];
+      expect(numberedWaiver.receiptNumber).toBe('ZB-2026-0001');
+
+      // 2. Vorlage über BASE_URL laden & Vorab-PDF erzeugen
+      const templateBytes = await fetchOfficialReceiptTemplateBytes('/szi-beitragseinzug/');
+      expect(fetchedUrls).toEqual(['/szi-beitragseinzug/templates/Muster_Geldzuwendungen.pdf']);
+
+      const previewPdfBytes = await generateSingleDonationReceiptPdf(
+        numberedWaiver,
+        DEFAULT_CLUB_INVOICE_SETTINGS,
+        templateBytes,
+        '22.12.2026',
+        { isPreviewCopy: true }
+      );
+      const previewFileName = buildReceiptPdfFileName(numberedWaiver, { isPreviewCopy: true });
+      downloadBlobFile(new Uint8Array(previewPdfBytes), 'application/pdf', previewFileName);
+
+      expect(createdAnchor.download).toBe(
+        'SZI_Zuwendungsbestaetigung_Vorabkopie_Klara_Verzicht_ZB-2026-0001.pdf'
+      );
+      expect(createdAnchor.click).toHaveBeenCalledTimes(1);
+      expect(appended).toHaveLength(1);
+      expect(removed).toHaveLength(1);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(revokedUrls).toEqual(['blob:mock-receipt-url']);
+
+      // 3. mailto:-Entwurf passend zur vergebenen Belegnummer bauen
+      const subject = buildReceiptPreviewEmailSubject(numberedWaiver, DEFAULT_CLUB_INVOICE_SETTINGS);
+      const body = buildReceiptPreviewEmailBody(DEFAULT_CLUB_INVOICE_SETTINGS);
+      const href = buildReceiptPreviewEmailHref(numberedWaiver.email, subject, body);
+      expect(href).toContain('mailto:klara%40example.com?subject=');
+      expect(decodeURIComponent(href)).toContain('ZB-2026-0001');
+      expect(decodeURIComponent(href)).toContain(
+        'Das handschriftlich unterschriebene Original folgt per Post.'
+      );
+
+      // 4. Anschließender Originaldruck behält Beleg-Nr. und druckt ohne Vorabkopie-/Duplikat-Vermerk
+      const step2 = assignSequentialReceiptNumbers([numberedWaiver.id], [numberedWaiver], 2026);
+      expect(step2.assignedById[numberedWaiver.id]).toBe('ZB-2026-0001');
+      const originalPdfBytes = await generateSingleDonationReceiptPdf(
+        step2.entries[0],
+        DEFAULT_CLUB_INVOICE_SETTINGS,
+        templateBytes,
+        '22.12.2026'
+      );
+      const originalText = decodeStreamsFromPage(await PDFDocument.load(originalPdfBytes), 0);
+      expect(originalText).toContain('Beleg-Nr.: ZB-2026-0001');
+      expect(originalText).not.toContain('VORABKOPIE');
+      expect(originalText).not.toContain('ZWEITSCHRIFT / DUPLIKAT');
+
+      // 5. Nach Postversand & Statuswechsel auf 'erledigt' entsteht bei erneutem Versand eine Zweitschrift
+      const doneEntry = { ...step2.entries[0], status: 'erledigt' as const };
+      expect(buildReceiptPdfFileName(doneEntry, { isDuplicate: true })).toBe(
+        'SZI_Zuwendungsbestaetigung_Zweitschrift_Klara_Verzicht_ZB-2026-0001.pdf'
+      );
+      const duplicatePdfBytes = await generateSingleDonationReceiptPdf(
+        doneEntry,
+        DEFAULT_CLUB_INVOICE_SETTINGS,
+        templateBytes,
+        '22.12.2026',
+        { isPreviewCopy: false }
+      );
+      const duplicateText = decodeStreamsFromPage(await PDFDocument.load(duplicatePdfBytes), 0);
+      expect(duplicateText).toContain('ZWEITSCHRIFT / DUPLIKAT');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

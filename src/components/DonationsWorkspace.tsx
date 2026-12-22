@@ -22,6 +22,7 @@ import {
   EyeOff,
   FileDown,
   Lock,
+  Mail,
 } from 'lucide-react';
 import {
   CLAIM_BASIS_PRESETS,
@@ -36,6 +37,7 @@ import {
 import { ClubInvoiceSettings } from '../types/invoice';
 import {
   assignSequentialReceiptNumbers,
+  buildReceiptPdfFileName,
   computeAllowanceLimitWarnings,
   createDonationEntryId,
   enrichDonationEntriesFromMembers,
@@ -47,6 +49,7 @@ import {
   isPlaceholderTaxNumber,
   isRealSepaIban,
   isReceiptEligible,
+  isValidRequiredEmail,
   pruneGeneratedReceiptIds,
 } from '../utils/donationParser';
 import { createDemoDonationEntries } from '../utils/donationSampleData';
@@ -69,6 +72,7 @@ import { ClubTaxSettingsPanel } from './ClubTaxSettingsPanel';
 import { DonationPasteModal } from './DonationPasteModal';
 import { DonationSendModal } from './DonationSendModal';
 import { PayoutExportModal } from './PayoutExportModal';
+import { ReceiptEmailModal } from './ReceiptEmailModal';
 
 interface DonationsWorkspaceProps {
   entries?: DonationEntry[];
@@ -109,6 +113,7 @@ export function DonationsWorkspace({
   const [pasteInitialText, setPasteInitialText] = useState<string>('');
   const [isSendModalOpen, setIsSendModalOpen] = useState<boolean>(false);
   const [sendFocusEntryId, setSendFocusEntryId] = useState<string | null>(null);
+  const [receiptEmailEntryId, setReceiptEmailEntryId] = useState<string | null>(null);
   const [isPayoutModalOpen, setIsPayoutModalOpen] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isGeneratingBatchPdf, setIsGeneratingBatchPdf] = useState<boolean>(false);
@@ -490,13 +495,18 @@ export function DonationsWorkspace({
     showToast('success', `${entryIds.length} Einträge als „Erklärung versendet“ markiert.`);
   };
 
-  const generateReceiptPdfsForEntries = async (
+  const receiptEmailEntry = useMemo(
+    () => entries.find(e => e.id === receiptEmailEntryId) ?? null,
+    [entries, receiptEmailEntryId]
+  );
+
+  const validateEntriesForReceipt = (
     targetEntries: DonationEntry[],
-    mode: 'single' | 'batch'
-  ) => {
+    options?: { confirmAlreadyIssued?: boolean }
+  ): boolean => {
     if (targetEntries.length === 0) {
       showToast('error', 'Bitte mindestens eine Zeile mit Status „Verzicht“ oder „Geldspende“ auswählen.');
-      return;
+      return false;
     }
 
     if (clubReceiptErrors.length > 0) {
@@ -505,7 +515,7 @@ export function DonationsWorkspace({
         'error',
         `Vereins- & Finanzamtsdaten unvollständig: ${clubReceiptErrors.join(', ')}.`
       );
-      return;
+      return false;
     }
 
     if (isPlaceholderTaxNumber(clubSettings.taxOfficeNumber)) {
@@ -516,7 +526,7 @@ export function DonationsWorkspace({
           'error',
           'In den Stammdaten ist noch die Muster-Steuernummer (54001/12345) hinterlegt. Bitte vor dem Ausstellen echter Spendenbescheinigungen korrigieren.'
         );
-        return;
+        return false;
       }
       if (
         !window.confirm(
@@ -524,7 +534,7 @@ export function DonationsWorkspace({
         )
       ) {
         setShowSettingsPanel(true);
-        return;
+        return false;
       }
     }
 
@@ -533,7 +543,7 @@ export function DonationsWorkspace({
       !window.confirm(`${taxValidityWarning}\n\nTrotzdem Zuwendungsbestätigung(en) erstellen?`)
     ) {
       setShowSettingsPanel(true);
-      return;
+      return false;
     }
 
     const invalid = targetEntries.filter(e => getEntryReceiptErrors(e).length > 0);
@@ -548,7 +558,7 @@ export function DonationsWorkspace({
         'error',
         `Pflichtangaben fehlen bei ${invalid.length} Person(en), z. B. ${invalid[0].name || 'Unbenannt'}: ${firstErrors}.`
       );
-      return;
+      return false;
     }
 
     const limitHits = targetEntries.filter(e => Boolean(allowanceWarnings[e.id]));
@@ -562,20 +572,33 @@ export function DonationsWorkspace({
           `Achtung (§ 3 Nr. 26 / 26a EStG): Bei mindestens einer Person ist der steuerliche Jahresfreibetrag überschritten:\n${summary}\n\nTrotzdem Spendenbescheinigung(en) erstellen?`
         )
       ) {
-        return;
+        return false;
       }
     }
 
-    const alreadyIssued = targetEntries.filter(e => e.status === 'erledigt');
-    if (alreadyIssued.length > 0) {
-      const names = alreadyIssued.map(e => e.name || 'Unbenannt').join(', ');
-      if (
-        !window.confirm(
-          `Für ${alreadyIssued.length} Zuwendung(en) wurde bereits eine Bescheinigung ausgestellt (Status „Erledigt“: ${names}). Eine erneute Ausgabe wird als „ZWEITSCHRIFT / DUPLIKAT“ gekennzeichnet. Fortfahren?`
-        )
-      ) {
-        return;
+    if (options?.confirmAlreadyIssued !== false) {
+      const alreadyIssued = targetEntries.filter(e => e.status === 'erledigt');
+      if (alreadyIssued.length > 0) {
+        const names = alreadyIssued.map(e => e.name || 'Unbenannt').join(', ');
+        if (
+          !window.confirm(
+            `Für ${alreadyIssued.length} Zuwendung(en) wurde bereits eine Bescheinigung ausgestellt (Status „Erledigt“: ${names}). Eine erneute Ausgabe wird als „ZWEITSCHRIFT / DUPLIKAT“ gekennzeichnet. Fortfahren?`
+          )
+        ) {
+          return false;
+        }
       }
+    }
+
+    return true;
+  };
+
+  const generateReceiptPdfsForEntries = async (
+    targetEntries: DonationEntry[],
+    mode: 'single' | 'batch'
+  ) => {
+    if (!validateEntriesForReceipt(targetEntries, { confirmAlreadyIssued: true })) {
+      return;
     }
 
     const { entries: numberedEntries, assignedById } = assignSequentialReceiptNumbers(
@@ -589,16 +612,12 @@ export function DonationsWorkspace({
 
     try {
       setIsGeneratingBatchPdf(true);
-      const baseUrl = import.meta.env.BASE_URL || '/';
-      const templateUrl = `${baseUrl.replace(/\/$/, '')}/templates/Muster_Geldzuwendungen.pdf`;
-      const response = await fetch(templateUrl);
-      if (!response.ok) {
-        throw new Error(`Vorlage konnte nicht geladen werden (${response.status}).`);
-      }
-      const templateBytes = await response.arrayBuffer();
-      const { generateBatchDonationReceiptsPdf, generateSingleDonationReceiptPdf } = await import(
-        '../utils/donationPdf'
-      );
+      const {
+        fetchOfficialReceiptTemplateBytes,
+        generateBatchDonationReceiptsPdf,
+        generateSingleDonationReceiptPdf,
+      } = await import('../utils/donationPdf');
+      const templateBytes = await fetchOfficialReceiptTemplateBytes();
 
       const pdfBytes =
         mode === 'single'
@@ -613,9 +632,9 @@ export function DonationsWorkspace({
 
       const fileName =
         mode === 'single'
-          ? `SZI_Spendenbescheinigung_${(entriesWithNumbers[0].name || 'Spender').replace(/[^a-zA-Z0-9äöüÄÖÜß_-]+/g, '_')}${
-              entriesWithNumbers[0].receiptNumber ? `_${entriesWithNumbers[0].receiptNumber}` : ''
-            }.pdf`
+          ? buildReceiptPdfFileName(entriesWithNumbers[0], {
+              isDuplicate: entriesWithNumbers[0].status === 'erledigt',
+            })
           : `SZI_Spendenbescheinigungen_Sammel_${new Date().getFullYear()}.pdf`;
       downloadBlobFile(new Uint8Array(pdfBytes), 'application/pdf', fileName);
 
@@ -638,6 +657,42 @@ export function DonationsWorkspace({
     } finally {
       setIsGeneratingBatchPdf(false);
     }
+  };
+
+  const handleOpenReceiptEmailModal = (entry: DonationEntry) => {
+    if (!validateEntriesForReceipt([entry], { confirmAlreadyIssued: false })) {
+      return;
+    }
+    setReceiptEmailEntryId(entry.id);
+  };
+
+  const handlePreviewSent = (
+    entryId: string,
+    patch: { receiptNumber: string; email: string; previewSentAt?: string }
+  ) => {
+    const targetEntry = entries.find(e => e.id === entryId);
+    const targetName = targetEntry?.name || 'Spender';
+    const isDone = targetEntry?.status === 'erledigt';
+    setEntries(prev =>
+      prev.map(e =>
+        e.id === entryId
+          ? {
+              ...e,
+              email: patch.email || e.email,
+              receiptNumber: e.receiptNumber?.trim() ? e.receiptNumber : patch.receiptNumber,
+              ...(patch.previewSentAt ? { previewSentAt: patch.previewSentAt } : {}),
+            }
+          : e
+      )
+    );
+    showToast(
+      'success',
+      isDone
+        ? `Zweitschrift-PDF für ${targetName} (${patch.receiptNumber}) erstellt.`
+        : patch.previewSentAt
+          ? `Vorabkopie-PDF für ${targetName} (${patch.receiptNumber}) heruntergeladen. Nach dem E-Mail-Versand bitte Original ausdrucken, unterschreiben und per Post verschicken.`
+          : `PDF für ${targetName} (${patch.receiptNumber}) heruntergeladen.`
+    );
   };
 
   const handleGenerateBatchReceiptsPdf = async () => {
@@ -1113,7 +1168,7 @@ export function DonationsWorkspace({
                     <th className="py-2.5 px-2 min-w-[230px]">Tätigkeit / Zeitraum & Grundlage</th>
                     <th className="py-2.5 px-2 min-w-[135px]">Datum / Verzicht</th>
                     <th className="py-2.5 px-2 min-w-[175px]">Status / Rückmeldung</th>
-                    <th className="py-2.5 px-3 text-right w-24">Aktionen</th>
+                    <th className="py-2.5 px-3 text-right w-32">Aktionen</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-stone-100">
@@ -1227,6 +1282,14 @@ export function DonationsWorkspace({
                                   title="Vergebene Belegnummer der Zuwendungsbestätigung"
                                 >
                                   {entry.receiptNumber}
+                                </span>
+                              )}
+                              {entry.previewSentAt && entry.status !== 'erledigt' && (
+                                <span
+                                  className="text-[10px] bg-sky-50 text-sky-800 border border-sky-200 px-1.5 py-0.5 rounded"
+                                  title={`Unterschriftslose Vorabkopie am ${entry.previewSentAt} per E-Mail versendet – Originaldruck & Postversand noch offen`}
+                                >
+                                  Vorab gemailt ({entry.previewSentAt})
                                 </span>
                               )}
                             </div>
@@ -1416,15 +1479,38 @@ export function DonationsWorkspace({
                           <td className="py-2 px-3">
                             <div className="flex items-center justify-end gap-1">
                               {isReceiptEligible(entry) && (
-                                <button
-                                  type="button"
-                                  disabled={isGeneratingBatchPdf}
-                                  onClick={() => generateReceiptPdfsForEntries([entry], 'single')}
-                                  className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 cursor-pointer disabled:opacity-40"
-                                  title="Einzel-PDF Spendenbescheinigung für diese Person herunterladen"
-                                >
-                                  <FileDown className="w-4 h-4" />
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isGeneratingBatchPdf}
+                                    onClick={() => handleOpenReceiptEmailModal(entry)}
+                                    className={`p-1.5 rounded-lg cursor-pointer disabled:opacity-40 ${
+                                      isValidRequiredEmail(entry.email)
+                                        ? 'text-sky-700 hover:bg-sky-50'
+                                        : 'text-amber-600 hover:bg-amber-50'
+                                    }`}
+                                    title={
+                                      entry.status === 'erledigt'
+                                        ? isValidRequiredEmail(entry.email)
+                                          ? 'Zweitschrift der Zuwendungsbestätigung per E-Mail senden (PDF + Mail)'
+                                          : 'Zweitschrift per E-Mail senden (E-Mail-Adresse im Dialog oder Detailbereich ergänzen)'
+                                        : isValidRequiredEmail(entry.email)
+                                          ? 'Vorabkopie der Zuwendungsbestätigung per E-Mail senden (PDF + Mail)'
+                                          : 'Vorabkopie per E-Mail senden (E-Mail-Adresse im Dialog oder Detailbereich ergänzen)'
+                                    }
+                                  >
+                                    <Mail className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isGeneratingBatchPdf}
+                                    onClick={() => generateReceiptPdfsForEntries([entry], 'single')}
+                                    className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 cursor-pointer disabled:opacity-40"
+                                    title="Einzel-PDF Spendenbescheinigung für diese Person herunterladen"
+                                  >
+                                    <FileDown className="w-4 h-4" />
+                                  </button>
+                                </>
                               )}
                               {entry.type !== 'geldspende' && (
                                 <button
@@ -1498,7 +1584,7 @@ export function DonationsWorkspace({
                                 </div>
                                 <div>
                                   <label className="block text-[10px] font-semibold text-stone-500 mb-0.5">
-                                    E-Mail (für Direkt-Link)
+                                    E-Mail (Direkt-Link &amp; Vorab-PDF)
                                   </label>
                                   <input
                                     type="email"
@@ -1730,6 +1816,18 @@ export function DonationsWorkspace({
         focusEntryId={sendFocusEntryId}
         onMarkAsSent={handleMarkAsSent}
       />
+
+      {receiptEmailEntry && (
+        <ReceiptEmailModal
+          key={receiptEmailEntry.id}
+          isOpen={true}
+          onClose={() => setReceiptEmailEntryId(null)}
+          entry={receiptEmailEntry}
+          allEntries={entries}
+          clubSettings={clubSettings}
+          onPreviewSent={handlePreviewSent}
+        />
+      )}
 
       <PayoutExportModal
         isOpen={isPayoutModalOpen}

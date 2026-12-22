@@ -16,6 +16,7 @@ import {
 } from '../types/donations';
 import { ClubInvoiceSettings } from '../types/invoice';
 import {
+  MAILTO_SAFE_LENGTH_LIMIT,
   buildTreasurerEmailHref,
   buildWaiverLinkPayload,
   buildWaiverShareText,
@@ -116,7 +117,7 @@ export function DonationSendModal({
           url,
           shareText,
           mailHref,
-          isLongMailto: isLinkValid && mailHref.length > 1900,
+          isLongMailto: isLinkValid && mailHref.length > MAILTO_SAFE_LENGTH_LIMIT,
         };
       }),
     [visibleAllowanceEntries, clubSettings]

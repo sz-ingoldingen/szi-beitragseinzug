@@ -328,13 +328,36 @@ function formatPurposeAfterWirFoerdern(purpose: string): string {
  * Befüllt eine Seite der offiziellen BMF-Vorlage (Muster_Geldzuwendungen.pdf) für genau eine Zuwendung.
  * Koordinaten sind exakt auf das Layout von public/templates/Muster_Geldzuwendungen.pdf (595 x 842 pt) kalibriert.
  */
+export interface ReceiptPdfOptions {
+  /** Kennzeichnet die PDF-Ausgabe als unterschriftslose Vorabkopie für den E-Mail-Versand. */
+  isPreviewCopy?: boolean;
+}
+
+/**
+ * Lädt die offizielle BMF-Vorlage (Muster_Geldzuwendungen.pdf) unter Berücksichtigung von BASE_URL.
+ */
+export async function fetchOfficialReceiptTemplateBytes(
+  baseUrl: string = import.meta.env.BASE_URL || '/'
+): Promise<ArrayBuffer> {
+  const templateUrl = `${baseUrl.replace(/\/$/, '')}/templates/Muster_Geldzuwendungen.pdf`;
+  const response = await fetch(templateUrl);
+  if (!response.ok) {
+    throw new Error(`Vorlage konnte nicht geladen werden (${response.status}).`);
+  }
+  return response.arrayBuffer();
+}
+
+/**
+ * Befüllt eine Seite der offiziellen BMF-Vorlage (Anlage 3 Geldzuwendungen) für genau eine Zuwendung.
+ */
 export function fillOfficialMoneyDonationPage(
   page: PDFPage,
   entry: DonationEntry,
   clubSettings: ClubInvoiceSettings,
   fontRegular: PDFFont,
   fontBold: PDFFont,
-  issueDate: string = formatDateGerman(new Date())
+  issueDate: string = formatDateGerman(new Date()),
+  options?: ReceiptPdfOptions
 ): void {
   const isWaiver = entry.type !== 'geldspende';
   const effectiveDate = formatDateToGerman(
@@ -359,6 +382,14 @@ export function fillOfficialMoneyDonationPage(
       font: fontBold,
       size: 8.5,
       color: rgb(0.65, 0.12, 0.12),
+    });
+  } else if (options?.isPreviewCopy) {
+    page.drawText(sanitizeForWinAnsi('VORABKOPIE (ohne Unterschrift)'), {
+      x: 240,
+      y: 795,
+      font: fontBold,
+      size: 8.5,
+      color: rgb(0.35, 0.35, 0.35),
     });
   }
 
@@ -587,7 +618,8 @@ export async function generateBatchDonationReceiptsPdf(
   entries: DonationEntry[],
   clubSettings: ClubInvoiceSettings,
   templatePdfBytes: ArrayBuffer | Uint8Array,
-  issueDate: string = formatDateGerman(new Date())
+  issueDate: string = formatDateGerman(new Date()),
+  options?: ReceiptPdfOptions
 ): Promise<Uint8Array> {
   if (entries.length === 0) {
     throw new Error('Keine Einträge für das Sammel-PDF ausgewählt.');
@@ -611,7 +643,7 @@ export async function generateBatchDonationReceiptsPdf(
   for (const entry of entries) {
     const [copiedPage] = await outDoc.copyPages(templateDoc, [0]);
     const page = outDoc.addPage(copiedPage);
-    fillOfficialMoneyDonationPage(page, entry, clubSettings, fontRegular, fontBold, issueDate);
+    fillOfficialMoneyDonationPage(page, entry, clubSettings, fontRegular, fontBold, issueDate, options);
   }
 
   return outDoc.save();
@@ -624,9 +656,10 @@ export async function generateSingleDonationReceiptPdf(
   entry: DonationEntry,
   clubSettings: ClubInvoiceSettings,
   templatePdfBytes: ArrayBuffer | Uint8Array,
-  issueDate: string = formatDateGerman(new Date())
+  issueDate: string = formatDateGerman(new Date()),
+  options?: ReceiptPdfOptions
 ): Promise<Uint8Array> {
-  return generateBatchDonationReceiptsPdf([entry], clubSettings, templatePdfBytes, issueDate);
+  return generateBatchDonationReceiptsPdf([entry], clubSettings, templatePdfBytes, issueDate, options);
 }
 
 /**

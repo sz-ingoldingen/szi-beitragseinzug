@@ -10,7 +10,11 @@ import {
   WaiverLinkPayload,
   waiverLinkPayloadSchema,
 } from '../types/donations';
-import { ClubInvoiceSettings, DEFAULT_CLUB_INVOICE_SETTINGS } from '../types/invoice';
+import {
+  ClubInvoiceSettings,
+  DEFAULT_CLUB_INVOICE_SETTINGS,
+  isValidOptionalEmail,
+} from '../types/invoice';
 import {
   Member,
   escapeCsvFormulaCell,
@@ -1303,6 +1307,107 @@ export function buildTreasurerEmailHref(
     `${legalClubName}`,
   ].join('\n');
 
-  const recipient = encodeURIComponent(entry.email || '');
-  return `mailto:${recipient}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  return buildMailtoHref(entry.email || '', subject, body);
+}
+
+/**
+ * Konservative Längen-Obergrenze für mailto:-URIs in älteren Desktop-Mailprogrammen.
+ */
+export const MAILTO_SAFE_LENGTH_LIMIT = 1900;
+
+/**
+ * Baut einen bereinigten mailto:-Link (entfernt Zeilenumbrüche aus dem Betreff).
+ */
+export function buildMailtoHref(
+  recipientEmail: string,
+  subject: string,
+  body: string
+): string {
+  const recipient = encodeURIComponent((recipientEmail || '').trim());
+  const cleanSubject = sanitizeText(subject);
+  return `mailto:${recipient}?subject=${encodeURIComponent(cleanSubject)}&body=${encodeURIComponent(body)}`;
+}
+
+/**
+ * Prüft, ob eine nicht-leere, syntaktisch gültige E-Mail-Adresse vorliegt.
+ */
+export function isValidRequiredEmail(value: string): boolean {
+  const clean = (value || '').trim();
+  return Boolean(clean) && isValidOptionalEmail(clean);
+}
+
+/**
+ * Erzeugt den Standard-Betreff für die E-Mail mit einer Zuwendungsbestätigung (Vorabkopie oder Zweitschrift).
+ */
+export function buildReceiptPreviewEmailSubject(
+  entry: DonationEntry,
+  clubSettings: ClubInvoiceSettings,
+  options?: { isDuplicate?: boolean }
+): string {
+  const clubName =
+    sanitizeText(clubSettings.clubName) || DEFAULT_CLUB_INVOICE_SETTINGS.clubName;
+  const receiptPart = entry.receiptNumber?.trim() ? ` (${entry.receiptNumber.trim()})` : '';
+  const prefix = options?.isDuplicate ? 'Zweitschrift' : 'Vorabkopie';
+  return `${prefix}: Zuwendungsbestätigung${receiptPart} – ${clubName}`;
+}
+
+/**
+ * Erzeugt den Standard-E-Mail-Text für den Versand der Zuwendungsbestätigung (Vorabkopie oder Zweitschrift).
+ */
+export function buildReceiptPreviewEmailBody(
+  clubSettings: ClubInvoiceSettings,
+  options?: { isDuplicate?: boolean }
+): string {
+  const clubName =
+    sanitizeText(clubSettings.clubName) || DEFAULT_CLUB_INVOICE_SETTINGS.clubName;
+  if (options?.isDuplicate) {
+    return [
+      'Guten Tag,',
+      'anbei erhalten Sie eine Zweitschrift Ihrer bereits ausgestellten Zuwendungsbestätigung zu Ihren Unterlagen.',
+      '',
+      'Freundliche Grüße',
+      clubName,
+    ].join('\n');
+  }
+  return [
+    'Guten Tag,',
+    'anbei erhalten Sie Ihre Zuwendungsbestätigung vorab zur Information. Das handschriftlich unterschriebene Original folgt per Post. Bitte bewahren Sie dieses für Ihre Steuerunterlagen auf.',
+    '',
+    'Freundliche Grüße',
+    clubName,
+  ].join('\n');
+}
+
+/**
+ * Baut einen mailto:-Link für den Versand einer Zuwendungsbestätigung.
+ */
+export function buildReceiptPreviewEmailHref(
+  recipientEmail: string,
+  subject: string,
+  body: string
+): string {
+  return buildMailtoHref(recipientEmail, subject, body);
+}
+
+/**
+ * Erzeugt einen einheitlichen Dateinamen für Einzel-Spendenbescheinigungen (Vorabkopie, Zweitschrift oder Original).
+ */
+export function buildReceiptPdfFileName(
+  entry: DonationEntry,
+  options?: { isPreviewCopy?: boolean; isDuplicate?: boolean }
+): string {
+  const safeName =
+    (entry.name || '')
+      .replace(/[^a-zA-Z0-9äöüÄÖÜß_-]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'Spender';
+  const cleanReceipt = (entry.receiptNumber || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, '_');
+  const receiptPart = cleanReceipt ? `_${cleanReceipt}` : '';
+  const prefix = options?.isDuplicate
+    ? 'SZI_Zuwendungsbestaetigung_Zweitschrift'
+    : options?.isPreviewCopy
+      ? 'SZI_Zuwendungsbestaetigung_Vorabkopie'
+      : 'SZI_Spendenbescheinigung';
+  return `${prefix}_${safeName}${receiptPart}.pdf`;
 }

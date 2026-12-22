@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { DONATION_TYPE_LABELS, WaiverLinkPayload } from '../types/donations';
 import {
+  MAILTO_SAFE_LENGTH_LIMIT,
+  buildMailtoHref,
   decodeWaiverLinkPayload,
   formatActivityAndPeriod,
   formatClaimBasis,
@@ -181,13 +183,11 @@ export function WaiverLinkPage({
       choice === 'verzicht'
         ? `Verzichtserklärung / Rückspende (${payload.name} – ${payload.amount.toFixed(2).replace('.', ',')} €)`
         : `Auszahlungswunsch Pauschale (${payload.name} – ${payload.amount.toFixed(2).replace('.', ',')} €)`;
-    return `mailto:${encodeURIComponent(payload.recipientEmail)}?subject=${encodeURIComponent(
-      subject
-    )}&body=${encodeURIComponent(responseSummaryText)}`;
+    return buildMailtoHref(payload.recipientEmail, subject, responseSummaryText);
   }, [payload, choice, hasRecipientEmail, responseSummaryText]);
 
   const isLongMailto = Boolean(
-    choice && !validationError && hasRecipientEmail && mailtoHref.length > 1900
+    choice && !validationError && hasRecipientEmail && mailtoHref.length > MAILTO_SAFE_LENGTH_LIMIT
   );
 
   const handleDownloadPdf = async (blankForm = false) => {

@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
   assignSequentialReceiptNumbers,
+  buildReceiptPdfFileName,
+  buildReceiptPreviewEmailBody,
+  buildReceiptPreviewEmailHref,
+  buildReceiptPreviewEmailSubject,
   buildTreasurerEmailHref,
   buildWaiverShareText,
   buildWaiverShareUrl,
@@ -24,6 +28,7 @@ import {
   isPlaceholderClubIban,
   isPlaceholderTaxNumber,
   isValidCalendarDateInput,
+  isValidRequiredEmail,
   numberToGermanCurrencyWords,
   parseDonationType,
   parseGermanAmount,
@@ -31,7 +36,11 @@ import {
   pruneGeneratedReceiptIds,
 } from './donationParser';
 import { DEFAULT_CLUB_INVOICE_SETTINGS } from '../types/invoice';
-import { DEFAULT_TRANSFER_EXPORT_SETTINGS, DonationEntry } from '../types/donations';
+import {
+  DEFAULT_TRANSFER_EXPORT_SETTINGS,
+  DonationEntry,
+  donationEntrySchema,
+} from '../types/donations';
 import { Member } from './sepaCalculator';
 
 describe('donationParser & Exporters', () => {
@@ -1241,5 +1250,96 @@ describe('donationParser & Exporters', () => {
     expect(enriched.entries[0].street).toBe('Aktivweg 1'); // Verstorbener Namensvetter ignoriert -> eindeutiger aktiver Treffer
     expect(enriched.ambiguousNames).toEqual(['Karl Doppelt']); // Dedupliziert
     expect(enriched.inactiveSkippedNames).toEqual(['Paul Weg']);
+  });
+
+  it('baut Standardtext, Betreff, mailto-Link und Dateiname für Vorabkopien der Zuwendungsbestätigung', () => {
+    const body = buildReceiptPreviewEmailBody({
+      ...DEFAULT_CLUB_INVOICE_SETTINGS,
+      clubName: 'Musikverein Beispiel e.V.',
+    });
+    expect(body).toBe(
+      [
+        'Guten Tag,',
+        'anbei erhalten Sie Ihre Zuwendungsbestätigung vorab zur Information. Das handschriftlich unterschriebene Original folgt per Post. Bitte bewahren Sie dieses für Ihre Steuerunterlagen auf.',
+        '',
+        'Freundliche Grüße',
+        'Musikverein Beispiel e.V.',
+      ].join('\n')
+    );
+
+    const entry: DonationEntry = {
+      id: 'preview-1',
+      name: 'Max Mustermann',
+      street: 'Musterweg 1',
+      zipCity: '88456 Ingoldingen',
+      email: 'max@example.com',
+      iban: '',
+      bic: '',
+      type: 'uebungsleiter',
+      amount: 450,
+      activity: 'Ausbildung',
+      billingYear: '2026',
+      claimBasis: 'Vertrag',
+      date: '01.10.2026',
+      waiverDate: '15.11.2026',
+      status: 'verzicht',
+      selected: true,
+      notes: '',
+      receiptNumber: 'ZB-2026-0007',
+    };
+
+    const subject = buildReceiptPreviewEmailSubject(entry, DEFAULT_CLUB_INVOICE_SETTINGS);
+    expect(subject).toBe(
+      'Vorabkopie: Zuwendungsbestätigung (ZB-2026-0007) – Schalmeienzug Ingoldingen e.V.'
+    );
+
+    const href = buildReceiptPreviewEmailHref(' max@example.com ', subject, body);
+    expect(href).toMatch(/^mailto:max%40example\.com\?subject=/);
+    expect(decodeURIComponent(href)).toContain('Das handschriftlich unterschriebene Original folgt per Post.');
+
+    expect(buildReceiptPdfFileName(entry, { isPreviewCopy: true })).toBe(
+      'SZI_Zuwendungsbestaetigung_Vorabkopie_Max_Mustermann_ZB-2026-0007.pdf'
+    );
+    expect(buildReceiptPdfFileName(entry, { isDuplicate: true })).toBe(
+      'SZI_Zuwendungsbestaetigung_Zweitschrift_Max_Mustermann_ZB-2026-0007.pdf'
+    );
+    expect(buildReceiptPdfFileName(entry)).toBe(
+      'SZI_Spendenbescheinigung_Max_Mustermann_ZB-2026-0007.pdf'
+    );
+    expect(
+      buildReceiptPdfFileName({ ...entry, name: '   !!!   ', receiptNumber: 'ZB/2026/0008' })
+    ).toBe('SZI_Spendenbescheinigung_Spender_ZB_2026_0008.pdf');
+
+    expect(
+      buildReceiptPreviewEmailSubject({ ...entry, receiptNumber: '' }, DEFAULT_CLUB_INVOICE_SETTINGS)
+    ).toBe('Vorabkopie: Zuwendungsbestätigung – Schalmeienzug Ingoldingen e.V.');
+    expect(
+      buildReceiptPreviewEmailSubject(entry, DEFAULT_CLUB_INVOICE_SETTINGS, { isDuplicate: true })
+    ).toBe('Zweitschrift: Zuwendungsbestätigung (ZB-2026-0007) – Schalmeienzug Ingoldingen e.V.');
+    expect(
+      buildReceiptPreviewEmailBody(DEFAULT_CLUB_INVOICE_SETTINGS, { isDuplicate: true })
+    ).toContain('Zweitschrift Ihrer bereits ausgestellten Zuwendungsbestätigung');
+
+    // Header-Injection-Schutz im Betreff & in E-Mail-Prüfung
+    expect(
+      buildReceiptPreviewEmailHref('max@example.com', 'Betreff\r\nBcc: evil@example.com', body)
+    ).not.toContain('%0D%0A');
+
+    expect(isValidRequiredEmail('')).toBe(false);
+    expect(isValidRequiredEmail('ungueltig')).toBe(false);
+    expect(isValidRequiredEmail('max@example.com\r\nBcc:x@y.de')).toBe(false);
+    expect(isValidRequiredEmail('a@b.de,c@d.de')).toBe(false);
+    expect(isValidRequiredEmail('a@b.de;c@d.de')).toBe(false);
+    expect(isValidRequiredEmail('max@example.com')).toBe(true);
+
+    // Schema-Abwärtskompatibilität ohne previewSentAt
+    const parsedLegacy = donationEntrySchema.parse({
+      id: 'legacy-1',
+      name: 'Anna Alt',
+      type: 'ehrenamt',
+      amount: 100,
+      status: 'verzicht',
+    });
+    expect(parsedLegacy.previewSentAt).toBe('');
   });
 });

@@ -7,6 +7,7 @@ import { DonationsWorkspace } from './DonationsWorkspace';
 import { Header } from './Header';
 import { InvoiceDocument, resolveSafeLogoSrc } from './InvoiceDocument';
 import { PayoutExportModal } from './PayoutExportModal';
+import { ReceiptEmailModal } from './ReceiptEmailModal';
 import { WaiverLinkPage } from './WaiverLinkPage';
 import { DEFAULT_CLUB_INVOICE_SETTINGS } from '../types/invoice';
 import { DEFAULT_TRANSFER_EXPORT_SETTINGS, DonationEntry } from '../types/donations';
@@ -252,10 +253,15 @@ describe('Pauschalen & Spenden React-Komponenten (SSR-Integritätsprüfung)', ()
     expect(html).toContain('szi_wappen.svg');
   });
 
-  it('DonationsWorkspace arbeitet im RAM mit IBAN-Maskierung, Einzel-PDF-Button und Muster-Stammdaten-Hinweis', () => {
+  it('DonationsWorkspace arbeitet im RAM mit IBAN-Maskierung, Einzel-PDF-Button, Vorab-E-Mail-Button und Muster-Stammdaten-Hinweis', () => {
+    const entriesWithPreview = sampleEntries.map(e =>
+      e.id === 'done-waiver'
+        ? { ...e, receiptNumber: 'ZB-2026-0003', previewSentAt: '22.12.2026' }
+        : e
+    );
     const html = renderToStaticMarkup(
       <DonationsWorkspace
-        entries={sampleEntries}
+        entries={entriesWithPreview}
         onEntriesChange={() => {}}
         clubSettings={DEFAULT_CLUB_INVOICE_SETTINGS}
         onSaveClubSettings={() => {}}
@@ -267,5 +273,116 @@ describe('Pauschalen & Spenden React-Komponenten (SSR-Integritätsprüfung)', ()
     expect(html).toContain('Datenschutz aktiv');
     expect(html).toContain('Muster-Stammdaten aktiv');
     expect(html).toContain('Einzel-PDF Spendenbescheinigung für diese Person herunterladen');
+    expect(html).toContain('Vorabkopie der Zuwendungsbestätigung per E-Mail senden (PDF + Mail)');
+    expect(html).toContain('ZB-2026-0003');
+    expect(html).toContain('Vorab gemailt (22.12.2026)');
+
+    const htmlDone = renderToStaticMarkup(
+      <DonationsWorkspace
+        entries={sampleEntries.map(e =>
+          e.id === 'done-waiver' ? { ...e, status: 'erledigt' } : e
+        )}
+        onEntriesChange={() => {}}
+        clubSettings={DEFAULT_CLUB_INVOICE_SETTINGS}
+        onSaveClubSettings={() => {}}
+        rawMembers={[]}
+        onDownloadCsv={() => {}}
+      />
+    );
+    expect(htmlDone).toContain('Zweitschrift der Zuwendungsbestätigung per E-Mail senden (PDF + Mail)');
+  });
+
+  it('ReceiptEmailModal zeigt Standardtext, projizierte Belegnummer, Vorabkopie-Option und prüft Fehl-/Duplikat-Fälle', () => {
+    const html = renderToStaticMarkup(
+      <ReceiptEmailModal
+        isOpen={true}
+        onClose={() => {}}
+        entry={sampleEntries[2]}
+        allEntries={sampleEntries}
+        clubSettings={DEFAULT_CLUB_INVOICE_SETTINGS}
+        onPreviewSent={() => {}}
+      />
+    );
+    expect(html).toContain('Zuwendungsbestätigung als Vorabkopie per E-Mail senden');
+    expect(html).toContain('Beleg-Nr. ZB-2026-0001');
+    expect(html).toContain('julia@example.com');
+    expect(html).toContain('Das handschriftlich unterschriebene Original folgt per Post.');
+    expect(html).toContain('Schalmeienzug Ingoldingen e.V.');
+    expect(html).toContain('VORABKOPIE (ohne Unterschrift)');
+    expect(html).toContain('PDF laden &amp; E-Mail öffnen');
+
+    // Geschlossener Zustand / fehlender Eintrag rendert nichts
+    expect(
+      renderToStaticMarkup(
+        <ReceiptEmailModal
+          isOpen={false}
+          onClose={() => {}}
+          entry={sampleEntries[2]}
+          allEntries={sampleEntries}
+          clubSettings={DEFAULT_CLUB_INVOICE_SETTINGS}
+          onPreviewSent={() => {}}
+        />
+      )
+    ).toBe('');
+    expect(
+      renderToStaticMarkup(
+        <ReceiptEmailModal
+          isOpen={true}
+          onClose={() => {}}
+          entry={null}
+          allEntries={sampleEntries}
+          clubSettings={DEFAULT_CLUB_INVOICE_SETTINGS}
+          onPreviewSent={() => {}}
+        />
+      )
+    ).toBe('');
+
+    // Fehlende E-Mail-Adresse blockiert Versand-Button und zeigt Hinweis
+    const htmlNoEmail = renderToStaticMarkup(
+      <ReceiptEmailModal
+        isOpen={true}
+        onClose={() => {}}
+        entry={{ ...sampleEntries[2], email: '' }}
+        allEntries={sampleEntries}
+        clubSettings={DEFAULT_CLUB_INVOICE_SETTINGS}
+        onPreviewSent={() => {}}
+      />
+    );
+    expect(htmlNoEmail).toContain('Keine gültige E-Mail-Adresse hinterlegt');
+    const sendBtnMatch = htmlNoEmail.match(
+      /<button\b[^>]*>(?:(?!<\/button>).)*PDF laden &amp; E-Mail öffnen(?:(?!<\/button>).)*<\/button>/s
+    );
+    expect(sendBtnMatch?.[0]).toContain('disabled=""');
+
+    // Bereits erledigter Eintrag zeigt Zweitschrift-Hinweise statt Vorabkopie-Checkbox
+    const htmlDuplicate = renderToStaticMarkup(
+      <ReceiptEmailModal
+        isOpen={true}
+        onClose={() => {}}
+        entry={{ ...sampleEntries[2], status: 'erledigt', receiptNumber: 'ZB-2026-0005' }}
+        allEntries={sampleEntries}
+        clubSettings={DEFAULT_CLUB_INVOICE_SETTINGS}
+        onPreviewSent={() => {}}
+      />
+    );
+    expect(htmlDuplicate).toContain('Zweitschrift der Zuwendungsbestätigung per E-Mail senden');
+    expect(htmlDuplicate).toContain('ZWEITSCHRIFT / DUPLIKAT');
+    expect(htmlDuplicate).not.toContain('Auf Vorab-PDF als');
+
+    // Langer Betreff -> Warnung bei mailto > 1.900 Zeichen
+    const htmlLongMailto = renderToStaticMarkup(
+      <ReceiptEmailModal
+        isOpen={true}
+        onClose={() => {}}
+        entry={sampleEntries[2]}
+        allEntries={sampleEntries}
+        clubSettings={{
+          ...DEFAULT_CLUB_INVOICE_SETTINGS,
+          clubName: 'X'.repeat(2000),
+        }}
+        onPreviewSent={() => {}}
+      />
+    );
+    expect(htmlLongMailto).toContain('Hinweis zu langem E-Mail-Link');
   });
 });
